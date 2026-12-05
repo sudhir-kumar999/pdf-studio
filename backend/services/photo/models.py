@@ -99,7 +99,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         version="v0.2.1",
         filename="realesrgan-x2plus.onnx",
         url="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
-        sha256="49fafd45f8fd7aa8d1761a2e762c012f7cbe8ff3b952a32286cd8bf5c5f67827",
+        sha256="49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb",
         size_mb=67,
         license_name="BSD-3-Clause",
         commercial_ok=True,
@@ -129,7 +129,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         version="v1.0",
         filename="isnet-general-use.onnx",
         url="https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx",
-        sha256="fc16ebd8b0c10d971d3513d564d01e29d4c25e43c92b0b2517d9a77e0d0fd1a0",
+        sha256="60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a",
         size_mb=176,
         license_name="Apache-2.0",
         commercial_ok=True,
@@ -142,8 +142,8 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         part="A",
         version="v1.0",
         filename="birefnet-general-lite.onnx",
-        url="https://github.com/danielgatis/rembg/releases/download/v0.0.0/birefnet-general-lite.onnx",
-        sha256="5e8623d13726c89e189c0d8d5e5f61653c8b28aa1e7cf3417bc43d9700e89c94",
+        url="https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",
+        sha256="5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333",
         size_mb=224,
         license_name="MIT",
         commercial_ok=True,
@@ -157,7 +157,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         version="v1.0",
         filename="lama_fp32.onnx",
         url="https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt",
-        sha256="344c77bbcb158f17dd143070d1e789f38a66c04202311ae3a258ef66667a9f90",
+        sha256="344c77bbcb158f17dd143070d1e789f38a66c04202311ae3a258ef66667a9ea9",
         size_mb=196,
         license_name="Apache-2.0",
         commercial_ok=True,
@@ -199,9 +199,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         part="C",
         version="v1.0",
         filename="ddcolor_modelscope.onnx",
-        url="https://huggingface.co/piddnad/DDColor/resolve/main/pytorch_model.bin",
-        sha256="687148f3d238ef8ca6e739962272f4d0c7e5d20bf0477cb4a8cc35f394c88b76",
-        size_mb=230,
+        url="https://huggingface.co/piddnad/ddcolor_paper_tiny/resolve/main/pytorch_model.bin",
+        sha256="8a1277bc90a1bfbb6d2d83933a9a6bc821931879ca93e26e4fcec12165d41fce",
+        size_mb=210,
         license_name="Apache-2.0",
         commercial_ok=True,
         license_note="Apache 2.0 license (piddnad/DDColor); unlocked in Part C.",
@@ -391,7 +391,8 @@ class ModelManager:
                                 }
                             )
             else:
-                with httpx.stream("GET", spec.url, follow_redirects=True, timeout=120.0) as resp:
+                dl_timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+                with httpx.stream("GET", spec.url, follow_redirects=True, timeout=dl_timeout) as resp:
                     resp.raise_for_status()
                     hdr_len = int(resp.headers.get("content-length") or (spec.size_mb * 1024 * 1024))
                     with self._lock:
