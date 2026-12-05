@@ -6,7 +6,10 @@ import concurrent.futures
 import logging
 import multiprocessing
 import os
-import resource
+try:
+    import resource
+except ImportError:  # Windows does not provide the Unix `resource` module
+    resource = None
 import shutil
 import subprocess
 import sys
@@ -179,7 +182,7 @@ def _ocr_single_page_worker(
     max_render_pixels: int,
 ) -> bytes | str:
     """Isolated worker-process OCR task with memory cap and pixel guard."""
-    if sys.platform.startswith("linux"):
+    if resource is not None and sys.platform.startswith("linux"):
         try:
             mem_cap = 1024 * 1024 * 1024  # 1 GB virtual memory guard inside worker
             resource.setrlimit(resource.RLIMIT_AS, (mem_cap, mem_cap))
@@ -447,7 +450,7 @@ def _ocr_image_tsv_worker(
     timeout_seconds: float,
 ) -> dict[str, Any]:
     """Isolated worker-process Tesseract TSV OCR for uploaded raster images."""
-    if sys.platform.startswith("linux"):
+    if resource is not None and sys.platform.startswith("linux"):
         try:
             mem_cap = 1024 * 1024 * 1024
             resource.setrlimit(resource.RLIMIT_AS, (mem_cap, mem_cap))
