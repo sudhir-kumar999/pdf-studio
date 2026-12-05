@@ -103,6 +103,7 @@ interface RightPanelProps {
   searchResults: PageSearchResult[];
   totalSearchMatches: number;
   textBlocks: TextBlockItem[];
+  textBlocksLoading?: boolean;
   onJumpToPage: (page: number) => void;
   onEditOperation: (op: string, payload: Record<string, unknown>, label: string) => Promise<void>;
   onPushExternalVersion: (version: FileVersion) => void;
@@ -126,6 +127,7 @@ export function RightPanel({
   searchResults,
   totalSearchMatches,
   textBlocks,
+  textBlocksLoading = false,
   onJumpToPage,
   onEditOperation,
   onPushExternalVersion,
@@ -770,6 +772,7 @@ export function RightPanel({
               fileId={fileId}
               selectedPage={selectedPage}
               textBlocks={textBlocks}
+              textBlocksLoading={textBlocksLoading}
               onEditOperation={onEditOperation}
             />
           </Suspense>

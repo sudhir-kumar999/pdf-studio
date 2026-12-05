@@ -1041,12 +1041,82 @@ def _find_matching_span_style(page: fitz.Page, target_rect: fitz.Rect) -> tuple[
                 area = max(0.0, inter.width) * max(0.0, inter.height)
                 if area > best_overlap:
                     best_overlap = area
+                    matched_font = str(span.get("font") or "noto-sans")
+                    if "glyphless" in matched_font.lower():
+                        matched_font = "noto-sans"
                     best_style = (
-                        str(span.get("font") or "noto-sans"),
+                        matched_font,
                         float(span.get("size") or 12.0),
                         _int_to_hex(span.get("color")),
                     )
     return best_style
+
+
+def _is_ocr_glyphless_line(line: dict[str, Any]) -> bool:
+    """Return True for invisible Tesseract OCR overlay spans that must not be redacted/shifted."""
+    return "glyphless" in str(line.get("font") or "").lower()
+
+
+def _sample_rect_bg_color(page_obj: fitz.Page, rect: fitz.Rect) -> tuple[float, float, float]:
+    """Sample background fill RGB around `rect` so redactions blend cleanly with tinted table headers."""
+    try:
+        if not page_obj.get_drawings() and not page_obj.get_images():
+            return (1.0, 1.0, 1.0)
+        import numpy as np
+
+        clip = rect & page_obj.rect
+        if clip.is_empty or clip.width < 2 or clip.height < 2:
+            return (1.0, 1.0, 1.0)
+        pix = page_obj.get_pixmap(dpi=144, clip=clip, colorspace=fitz.csRGB, alpha=False)
+        if pix.width < 3 or pix.height < 3:
+            return (1.0, 1.0, 1.0)
+        arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3]
+        # Sample lightest 30% of pixels (background behind text/strokes)
+        lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+        thresh = np.percentile(lum, 70)
+        bg_pixels = arr[lum >= thresh]
+        if bg_pixels.size == 0:
+            return (1.0, 1.0, 1.0)
+        r, g, b = (float(v) / 255.0 for v in np.median(bg_pixels, axis=0))
+        if r > 0.96 and g > 0.96 and b > 0.96:
+            return (1.0, 1.0, 1.0)
+        return (round(r, 3), round(g, 3), round(b, 3))
+    except Exception:
+        return (1.0, 1.0, 1.0)
+
+
+def _boxes_overlap_significantly(box_a: dict[str, float], box_b: dict[str, float], threshold: float = 0.3) -> bool:
+    """Return True if two normalized boxes overlap by at least `threshold` of the smaller box area."""
+    ax0, ay0 = float(box_a["x"]), float(box_a["y"])
+    ax1, ay1 = ax0 + float(box_a["width"]), ay0 + float(box_a["height"])
+    bx0, by0 = float(box_b["x"]), float(box_b["y"])
+    bx1, by1 = bx0 + float(box_b["width"]), by0 + float(box_b["height"])
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return False
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area_a = max(1e-6, (ax1 - ax0) * (ay1 - ay0))
+    area_b = max(1e-6, (bx1 - bx0) * (by1 - by0))
+    return (inter / min(area_a, area_b)) >= threshold
+
+
+def _page_needs_ocr_fallback(page_obj: fitz.Page, embedded_blocks: list[dict[str, Any]]) -> bool:
+    """Return True when a page lacks native text or has sparse edits atop vector-outlined/scanned graphics."""
+    drawings_count = len(page_obj.get_drawings())
+    images_count = len(page_obj.get_images())
+    if not embedded_blocks:
+        return drawings_count > 0 or images_count > 0
+    # Preserve remaining unedited blocks on vector-outlined / scanned PDFs after a few blocks are edited
+    if drawings_count >= 150 and len(embedded_blocks) <= 25:
+        return True
+    if images_count > 0 and len(embedded_blocks) <= 25:
+        page_area = max(1.0, float(page_obj.rect.width) * float(page_obj.rect.height))
+        for img in page_obj.get_images(full=True):
+            for rect in page_obj.get_image_rects(img[0]):
+                if (rect.width * rect.height) / page_area >= 0.65:
+                    return True
+    return False
 
 
 def _split_line_segments(line: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1094,7 +1164,12 @@ def _split_line_segments(line: dict[str, Any]) -> list[dict[str, Any]]:
     return segments
 
 
-def get_text_blocks(pdf_bytes: bytes, page: int | None = None) -> list[dict[str, Any]]:
+def get_text_blocks(
+    pdf_bytes: bytes,
+    page: int | None = None,
+    *,
+    include_ocr_fallback: bool = False,
+) -> list[dict[str, Any]]:
     """Extract clickable text blocks with normalized bounding boxes, splitting distinct columns cleanly."""
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         page_nums = (
@@ -1103,10 +1178,12 @@ def get_text_blocks(pdf_bytes: bytes, page: int | None = None) -> list[dict[str,
             else list(range(1, doc.page_count + 1))
         )
         blocks_out: list[dict[str, Any]] = []
+        ocr_pages_done = 0
         for pno in page_nums:
             page_obj = doc[pno - 1]
             tdict = page_obj.get_text("dict")
             page_w = max(1.0, float(page_obj.rect.width))
+            page_blocks: list[dict[str, Any]] = []
 
             for idx, blk in enumerate(tdict.get("blocks", [])):
                 if blk.get("type") != 0:
@@ -1167,7 +1244,7 @@ def get_text_blocks(pdf_bytes: bytes, page: int | None = None) -> list[dict[str,
                     else:
                         inferred_align = "left"
                     block_id = f"p{pno}-b{idx}" if len(sub_clusters) == 1 else f"p{pno}-b{idx}-{sub_idx}"
-                    blocks_out.append(
+                    page_blocks.append(
                         {
                             "block_id": block_id,
                             "page": pno,
@@ -1179,6 +1256,19 @@ def get_text_blocks(pdf_bytes: bytes, page: int | None = None) -> list[dict[str,
                             "align": inferred_align,
                         }
                     )
+
+            if include_ocr_fallback and _page_needs_ocr_fallback(page_obj, page_blocks):
+                if page is not None or ocr_pages_done < 5:
+                    from services.ocr import detect_pdf_page_ocr_blocks
+
+                    ocr_blocks = detect_pdf_page_ocr_blocks(page_obj, pno)
+                    ocr_pages_done += 1
+                    for ob in ocr_blocks:
+                        if any(_boxes_overlap_significantly(ob["bbox"], eb["bbox"]) for eb in page_blocks):
+                            continue
+                        page_blocks.append(ob)
+
+            blocks_out.extend(page_blocks)
         return blocks_out
 
 
@@ -1425,7 +1515,7 @@ def search_and_replace_text(
                                 prev_x1 = ln["rect"].x1
 
                             overlap_x = (r.x0 + exact_w + 3.0) - first_right_x0
-                            if contiguous_right and overlap_x > 0:
+                            if contiguous_right and overlap_x > 0 and not any(_is_ocr_glyphless_line(ln) for ln in contiguous_right):
                                 last_right_x1 = max(ln["rect"].x1 for ln in contiguous_right)
                                 shift_x = overlap_x + 2.0
                                 if last_right_x1 + shift_x <= column_wall_x0:
@@ -1478,7 +1568,7 @@ def search_and_replace_text(
                                 (needed_h - avail_h) + 3.0,
                                 max(0.0, (page_obj.rect.y1 - 8.0) - max_below_y1),
                             )
-                            if shift_y > 2.0:
+                            if shift_y > 2.0 and not any(_is_ocr_glyphless_line(ln) for ln in all_below):
                                 for ln in all_below:
                                     lr = ln["rect"]
                                     page_obj.add_redact_annot(
@@ -1551,7 +1641,8 @@ def edit_text_block(
             orig_rect.x1,
             max(orig_rect.y0 + 2, orig_rect.y1 - 0.5),
         )
-        page_obj.add_redact_annot(redact_rect, fill=(1, 1, 1))
+        bg_fill = _sample_rect_bg_color(page_obj, redact_rect)
+        page_obj.add_redact_annot(redact_rect, fill=bg_fill)
         page_obj.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
 
         if new_text.strip():
@@ -1659,7 +1750,7 @@ def edit_text_block(
                     max_below_y1 = max(ln["rect"].y1 for ln in below_lines)
                     possible_shift = max(0.0, (page_obj.rect.y1 - 8.0) - max_below_y1)
                     actual_shift = min(desired_shift, possible_shift)
-                    if actual_shift > 1.5:
+                    if actual_shift > 1.5 and not any(_is_ocr_glyphless_line(ln) for ln in below_lines):
                         for ln in below_lines:
                             lr = ln["rect"]
                             page_obj.add_redact_annot(

@@ -125,9 +125,13 @@ export function EditorWorkspace({ onUploadPrimary }: EditorWorkspaceProps) {
     }
   }, [pdfBytesError, resetDocument, showToast]);
 
-  const { data: textBlocks = [] } = useQuery({
-    queryKey: ['text-blocks', activeFileId],
-    queryFn: () => fetchTextBlocks(activeFileId!),
+  const blocksPageParam =
+    currentVersion && currentVersion.is_scanned_hint && currentVersion.page_count > 5 && activeTab !== 'translate'
+      ? selectedPage
+      : undefined;
+  const { data: textBlocks = [], isFetching: textBlocksLoading } = useQuery({
+    queryKey: ['text-blocks', activeFileId, blocksPageParam ?? 'all'],
+    queryFn: () => fetchTextBlocks(activeFileId!, blocksPageParam),
     enabled:
       Boolean(activeFileId) &&
       !isEncrypted &&
@@ -568,6 +572,7 @@ export function EditorWorkspace({ onUploadPrimary }: EditorWorkspaceProps) {
           searchResults={searchResults}
           totalSearchMatches={totalSearchMatches}
           textBlocks={textBlocks}
+          textBlocksLoading={textBlocksLoading}
           onJumpToPage={handleJumpToPage}
           onEditOperation={handleEditOperation}
           onPushExternalVersion={(ver) => pushVersion(ver)}

@@ -845,3 +845,72 @@ def test_optimize_and_more_embedded_ocg_markup_compare() -> None:
     diff = compare_pdfs_text(p_a, p_b)
     assert diff["changed_pages"] == 1
     assert any("+Line modified" in ln for ln in diff["diffs"][0]["diff_lines"])
+
+
+def test_ocr_fallback_blocks_on_non_text_pdf_and_multi_edit() -> None:
+    from services.ocr import find_tesseract_binary
+
+    if not find_tesseract_binary():
+        pytest.skip("Tesseract OCR binary not available")
+
+    # Render two separated lines on page 1 into a raster-only PDF (0 embedded text/fonts)
+    with fitz.open() as src_doc:
+        sp = src_doc.new_page()
+        sp.insert_text((72, 100), "HEADER TITLE", fontsize=18)
+        sp.insert_text((72, 240), "ROLL 12345", fontsize=18)
+        pix = sp.get_pixmap(dpi=200, colorspace=fitz.csRGB, alpha=False)
+        with fitz.open() as img_doc:
+            page = img_doc.new_page(width=sp.rect.width, height=sp.rect.height)
+            page.insert_image(page.rect, stream=pix.tobytes("png"))
+            raster_pdf = img_doc.tobytes()
+
+    assert get_text_blocks(raster_pdf, page=1, include_ocr_fallback=False) == []
+
+    ocr_blocks = get_text_blocks(raster_pdf, page=1, include_ocr_fallback=True)
+    assert len(ocr_blocks) >= 2
+    assert any("HEADER" in b["text"].upper() for b in ocr_blocks)
+    assert any("12345" in b["text"] for b in ocr_blocks)
+
+    header_blk = next(b for b in ocr_blocks if "HEADER" in b["text"].upper())
+    edited = edit_text_block(
+        raster_pdf,
+        page=1,
+        box=header_blk["bbox"],
+        new_text="UPDATED TITLE",
+        font="noto-sans",
+        size=header_blk["size"],
+        color="#111827",
+    )
+    after_blocks = get_text_blocks(edited, page=1, include_ocr_fallback=True)
+    assert any("UPDATED TITLE" in b["text"] for b in after_blocks)
+    assert any("12345" in b["text"] for b in after_blocks)
+
+
+def test_edit_text_block_preserves_glyphless_ocr_lines_below() -> None:
+    from services.ocr import find_tesseract_binary, find_tessdata_dir
+
+    if not find_tesseract_binary():
+        pytest.skip("Tesseract OCR binary not available")
+
+    with fitz.open() as src_doc:
+        sp = src_doc.new_page()
+        sp.insert_text((72, 100), "TOP LINE", fontsize=18)
+        sp.insert_text((72, 220), "SECOND LINE", fontsize=18)
+        pix = sp.get_pixmap(dpi=200, colorspace=fitz.csRGB, alpha=False)
+        ocr_pdf = bytes(pix.pdfocr_tobytes(compress=True, language="eng", tessdata=find_tessdata_dir()))
+
+    blocks = get_text_blocks(ocr_pdf, page=1)
+    assert len(blocks) >= 2
+    top_blk = blocks[0]
+    edited = edit_text_block(
+        ocr_pdf,
+        page=1,
+        box=top_blk["bbox"],
+        new_text="LINE A\nLINE B\nLINE C",
+        font="noto-sans",
+        size=14,
+        color="#111827",
+    )
+    # Second OCR line must remain intact (not shifted/redacted out)
+    after_plain = extract_text_by_format(edited, "plain", page=1).upper()
+    assert "SECOND" in after_plain

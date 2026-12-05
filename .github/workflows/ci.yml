@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Install Tesseract OCR (eng + hin) and system libs
         run: |
           sudo apt-get update
@@ -34,8 +34,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt pip-audit
           pip-audit -r backend/requirements.txt
-      - name: Run backend pytest suite
+      - name: Generate synthetic test fixtures and run backend pytest suite
         run: |
+          python e2e/make_fixtures.py
           cd backend
           pytest -v
 

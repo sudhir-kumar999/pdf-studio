@@ -3,9 +3,11 @@ import {
   Accordion,
   AccordionDetails,
   AccordionSummary,
+  Alert,
   Box,
   Button,
   Chip,
+  CircularProgress,
   FormControl,
   FormControlLabel,
   InputLabel,
@@ -45,6 +47,7 @@ interface TextTabPanelProps {
   fileId: string;
   selectedPage: number;
   textBlocks: TextBlockItem[];
+  textBlocksLoading?: boolean;
   onEditOperation: (op: string, payload: Record<string, unknown>, label: string) => Promise<void>;
 }
 
@@ -57,6 +60,7 @@ export function TextTabPanel({
   fileId,
   selectedPage,
   textBlocks,
+  textBlocksLoading = false,
   onEditOperation,
 }: TextTabPanelProps) {
   // Search & Replace state
@@ -329,6 +333,21 @@ export function TextTabPanel({
             >
               {clickToEditActive ? 'Click-to-Edit Active (Click Page Text)' : 'Enable Click-to-Edit'}
             </Button>
+
+            {clickToEditActive && textBlocksLoading && pageBlocks.length === 0 && (
+              <Stack direction="row" spacing={1} alignItems="center">
+                <CircularProgress size={16} />
+                <Typography variant="caption" color="text.secondary">
+                  Detecting editable text blocks...
+                </Typography>
+              </Stack>
+            )}
+
+            {clickToEditActive && !textBlocksLoading && pageBlocks.length === 0 && !selectedTextBlock && (
+              <Alert severity="info" sx={{ fontSize: '0.78rem' }}>
+                No text blocks detected on Page {selectedPage}. You can still use Add Textbox below or run OCR.
+              </Alert>
+            )}
 
             {clickToEditActive && pageBlocks.length > 0 && !selectedTextBlock && (
               <Paper variant="outlined" sx={{ maxHeight: 150, overflowY: 'auto' }}>

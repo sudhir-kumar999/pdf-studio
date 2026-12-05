@@ -1147,11 +1147,12 @@ async def get_pdf_text_blocks(
     file_id: str,
     request: Request,
     page: int | None = Query(default=None),
+    ocr_fallback: bool = Query(default=True),
 ) -> Any:
     """List clickable text blocks with bounding boxes and font/color style metadata."""
     store = _get_store(request)
     pdf_bytes = store.read_bytes(file_id)
-    return {"blocks": get_text_blocks(pdf_bytes, page=page)}
+    return {"blocks": get_text_blocks(pdf_bytes, page=page, include_ocr_fallback=ocr_fallback)}
 
 
 @router.get("/files/{file_id}/extract_text")
