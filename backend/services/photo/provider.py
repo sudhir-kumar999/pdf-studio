@@ -368,10 +368,12 @@ class RealModelProvider(ModelProvider):
             raise ModelNotDownloadedError(self.model_manager.get_spec(model_id))
 
         sess = self.model_manager.get_onnx_session(model_id, force_cpu=force_cpu)
-        inp_name = sess.get_inputs()[0].name
+        inp = sess.get_inputs()[0]
         arr = tile_rgb.astype(np.float32) / 255.0
         nchw = np.transpose(arr, (2, 0, 1))[None, ...]
-        pred = sess.run(None, {inp_name: nchw})[0]
+        if "float16" in str(getattr(inp, "type", "")):
+            nchw = nchw.astype(np.float16)
+        pred = sess.run(None, {inp.name: nchw})[0]
         pred_hwc = np.transpose(np.clip(pred[0], 0.0, 1.0), (1, 2, 0))
         return np.rint(pred_hwc * 255.0).astype(np.uint8)
 
@@ -390,18 +392,29 @@ class RealModelProvider(ModelProvider):
         h, w = img_rgb.shape[:2]
         target_h = int(inp.shape[2]) if isinstance(inp.shape[2], int) else 1024
         target_w = int(inp.shape[3]) if isinstance(inp.shape[3], int) else 1024
-        resized = cv2.resize(img_rgb, (target_w, target_h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-        std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-        normed = (resized - mean) / std
+        resized = cv2.resize(img_rgb, (target_w, target_h), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+        if model_id == "rembg_isnet":
+            # rembg ISNet expects [-0.5, 0.5] normalization (img / max - 0.5)
+            max_val = max(float(resized.max()), 1e-6)
+            normed = (resized / max_val) - 0.5
+        else:
+            # BiRefNet expects ImageNet normalization
+            resized_01 = resized / 255.0
+            mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+            std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+            normed = (resized_01 - mean) / std
+
         nchw = np.transpose(normed, (2, 0, 1))[None, ...].astype(np.float32)
+        if "float16" in str(getattr(inp, "type", "")):
+            nchw = nchw.astype(np.float16)
         out = sess.run(None, {inp.name: nchw})[0]
         matte = np.squeeze(out).astype(np.float32)
         if matte.ndim == 3:
             matte = matte[0]
-        matte_min, matte_max = float(matte.min()), float(matte.max())
-        if matte_max > matte_min:
-            matte = (matte - matte_min) / (matte_max - matte_min)
+        if float(matte.min()) < -0.05 or float(matte.max()) > 1.05:
+            # Raw logits (e.g. BiRefNet) -> sigmoid probability map
+            matte = 1.0 / (1.0 + np.exp(-np.clip(matte, -30.0, 30.0)))
         else:
             matte = np.clip(matte, 0.0, 1.0)
         return cv2.resize(matte, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
@@ -452,7 +465,13 @@ class RealModelProvider(ModelProvider):
         nchw = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
         inputs: dict[str, Any] = {sess.get_inputs()[0].name: nchw}
         if len(sess.get_inputs()) > 1:
-            inputs[sess.get_inputs()[1].name] = np.array([float(fidelity)], dtype=np.float64)
+            w_inp = sess.get_inputs()[1]
+            w_dtype = np.float32 if "float)" in str(getattr(w_inp, "type", "")) else np.float64
+            w_shape = getattr(w_inp, "shape", None) or [1]
+            if len(w_shape) == 0:
+                inputs[w_inp.name] = np.array(float(fidelity), dtype=w_dtype)
+            else:
+                inputs[w_inp.name] = np.array([float(fidelity)], dtype=w_dtype)
         pred = sess.run(None, inputs)[0][0]
         out_hwc = np.transpose(np.clip((pred * 0.5) + 0.5, 0.0, 1.0), (1, 2, 0))
         return np.rint(out_hwc * 255.0).astype(np.uint8)

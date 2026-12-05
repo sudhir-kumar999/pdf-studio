@@ -79,6 +79,20 @@ def remove_background_refined(
     raw_matte = provider.predict_bg_mask(rgb, model_id)
     mask_u8 = np.clip(np.rint(raw_matte * 255.0), 0, 255).astype(np.uint8)
 
+    # 0. Remove stray disconnected specks (e.g. scan border artifacts) when a primary subject exists
+    fg_bin = (mask_u8 > 32).astype(np.uint8)
+    num_lbl, lbl_map, stats, _ = cv2.connectedComponentsWithStats(fg_bin, connectivity=8)
+    if num_lbl > 2:
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        max_area = int(areas.max()) if areas.size > 0 else 0
+        min_keep = max(32, int(max_area * 0.008))
+        if max_area > 200:
+            keep_mask = np.zeros_like(fg_bin, dtype=bool)
+            for idx_lbl in range(1, num_lbl):
+                if int(stats[idx_lbl, cv2.CC_STAT_AREA]) >= min_keep:
+                    keep_mask |= lbl_map == idx_lbl
+            mask_u8 = np.where(keep_mask, mask_u8, np.uint8(0))
+
     # 1. Edge shift (-10 erode .. +10 dilate)
     se = max(-10, min(10, int(shift_edge)))
     if se != 0:
@@ -121,16 +135,18 @@ def remove_background_refined(
         core_fg = mask_u8 > 220
         fringe = (mask_u8 > 5) & (mask_u8 <= 220)
         if np.any(core_fg) and np.any(fringe):
+            k9 = np.ones((9, 9), np.uint8)
+            near_core = cv2.dilate(core_fg.astype(np.uint8), k9, iterations=1) > 0
             fg_dilated = cv2.dilate(
                 np.where(core_fg[..., None], out_rgb, np.uint8(0)),
-                np.ones((7, 7), np.uint8),
+                k9,
                 iterations=1,
             )
             blended = np.rint(
                 out_rgb.astype(np.float32) * (1.0 - 0.65 * hc)
                 + fg_dilated.astype(np.float32) * (0.65 * hc)
             ).astype(np.uint8)
-            out_rgb = np.where(fringe[..., None], blended, out_rgb)
+            out_rgb = np.where((fringe & near_core)[..., None], blended, out_rgb)
 
     rgba = np.dstack([out_rgb, mask_u8])
     return (

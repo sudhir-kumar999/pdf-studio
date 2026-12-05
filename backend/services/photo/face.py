@@ -82,6 +82,64 @@ def _encode_crop_data_url(rgb_crop: np.ndarray) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+_FFHQ_DST_512 = np.array(
+    [
+        [192.98138, 239.94708],
+        [318.90277, 240.19360],
+        [256.63416, 314.01935],
+        [201.26117, 371.41043],
+        [313.08905, 371.15118],
+    ],
+    dtype=np.float32,
+)
+
+
+def _compute_face_align_matrix(
+    face: dict[str, Any],
+    w: int,
+    h: int,
+) -> tuple[np.ndarray, float, float, float]:
+    """Compute FFHQ 5-point similarity transform to 512x512, falling back to bbox alignment."""
+    bx = face["bbox"]
+    fx = float(bx["x"]) * w
+    fy = float(bx["y"]) * h
+    fw = max(16.0, float(bx["width"]) * w)
+    fh = max(16.0, float(bx["height"]) * h)
+    cx = fx + fw / 2.0
+    cy = fy + fh / 2.0
+    side = max(fw, fh) * 1.45
+
+    lm = face["landmarks"]
+    lx, ly = float(lm["left_eye"][0]) * w, float(lm["left_eye"][1]) * h
+    rx, ry = float(lm["right_eye"][0]) * w, float(lm["right_eye"][1]) * h
+
+    if rx > lx + 4.0 and all(k in lm for k in ("nose_tip", "mouth_left", "mouth_right")):
+        src_pts = np.array(
+            [
+                [lx, ly],
+                [rx, ry],
+                [float(lm["nose_tip"][0]) * w, float(lm["nose_tip"][1]) * h],
+                [float(lm["mouth_left"][0]) * w, float(lm["mouth_left"][1]) * h],
+                [float(lm["mouth_right"][0]) * w, float(lm["mouth_right"][1]) * h],
+            ],
+            dtype=np.float32,
+        )
+        mat, _ = cv2.estimateAffinePartial2D(src_pts, _FFHQ_DST_512, method=cv2.LMEDS)
+        if mat is not None:
+            det = float(mat[0, 0] * mat[1, 1] - mat[0, 1] * mat[1, 0])
+            if det > 1e-3:
+                return mat, fx, fy, fw, fh
+
+    angle_deg = math.degrees(math.atan2(ry - ly, max(1e-4, rx - lx)))
+    if abs(angle_deg) > 45.0:
+        angle_deg = 0.0
+    scale_to_512 = 512.0 / max(1.0, side)
+    mat = cv2.getRotationMatrix2D((cx, cy), angle_deg, scale_to_512)
+    mat[0, 2] += 256.0 - cx
+    mat[1, 2] += 256.0 - cy
+    return mat, fx, fy, fw, fh
+
+
 def restore_faces_pipeline(
     img: Image.Image,
     provider: ModelProvider,
@@ -118,27 +176,7 @@ def restore_faces_pipeline(
     face_compares: list[dict[str, Any]] = []
 
     for face in chosen_faces:
-        bx = face["bbox"]
-        fx = float(bx["x"]) * w
-        fy = float(bx["y"]) * h
-        fw = max(16.0, float(bx["width"]) * w)
-        fh = max(16.0, float(bx["height"]) * h)
-        cx = fx + fw / 2.0
-        cy = fy + fh / 2.0
-        side = max(fw, fh) * 1.45
-
-        lm = face["landmarks"]
-        lx, ly = float(lm["left_eye"][0]) * w, float(lm["left_eye"][1]) * h
-        rx, ry = float(lm["right_eye"][0]) * w, float(lm["right_eye"][1]) * h
-        angle_deg = math.degrees(math.atan2(ry - ly, max(1e-4, rx - lx)))
-        if abs(angle_deg) > 45.0:
-            angle_deg = 0.0
-
-        # Affine transform mapping image -> 512x512 aligned crop
-        scale_to_512 = 512.0 / max(1.0, side)
-        mat = cv2.getRotationMatrix2D((cx, cy), angle_deg, scale_to_512)
-        mat[0, 2] += 256.0 - cx
-        mat[1, 2] += 256.0 - cy
+        mat, fx, fy, fw, fh = _compute_face_align_matrix(face, w, h)
         aligned_orig = cv2.warpAffine(
             work_rgb, mat, (512, 512), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101
         )
@@ -156,6 +194,26 @@ def restore_faces_pipeline(
         # Soft 512 elliptical mask strictly inside aligned head bounds
         m512 = _feathered_ellipse_mask(512, 512, 256.0, 256.0, 175.0, 210.0)
         restored_512 = _match_color_lighting_lab(restored_512, aligned_orig, m512)
+
+        # Preserve natural dark iris/pupil contrast inside the eye bands so AI restoration never washes out dark eyes
+        lm = face["landmarks"]
+        eye_guard = np.zeros((512, 512), dtype=np.float32)
+        for ek in ("left_eye", "right_eye"):
+            ex, ey = float(lm[ek][0]) * w, float(lm[ek][1]) * h
+            ex_512 = float(mat[0, 0] * ex + mat[0, 1] * ey + mat[0, 2])
+            ey_512 = float(mat[1, 0] * ex + mat[1, 1] * ey + mat[1, 2])
+            if 0.0 <= ex_512 <= 512.0 and 0.0 <= ey_512 <= 512.0:
+                eye_guard = np.maximum(eye_guard, _feathered_ellipse_mask(512, 512, ex_512, ey_512, 34.0, 22.0))
+        if np.any(eye_guard > 0.0):
+            orig_lum = 0.299 * aligned_orig[..., 0] + 0.587 * aligned_orig[..., 1] + 0.114 * aligned_orig[..., 2]
+            rest_lum = 0.299 * restored_512[..., 0] + 0.587 * restored_512[..., 1] + 0.114 * restored_512[..., 2]
+            washed_dark = (eye_guard > 0.0) & (orig_lum < 80.0) & (rest_lum > orig_lum + 8.0)
+            if np.any(washed_dark):
+                anchor_w = (eye_guard * 0.65)[..., None]
+                anchored = np.rint(
+                    aligned_orig.astype(np.float32) * anchor_w + restored_512.astype(np.float32) * (1.0 - anchor_w)
+                ).astype(np.uint8)
+                restored_512 = np.where(washed_dark[..., None], anchored, restored_512)
 
         if stronger_mode:
             blur = cv2.GaussianBlur(restored_512, (0, 0), 1.0)
@@ -325,8 +383,15 @@ def polish_face_features(
                     new_r = np.rint(r * (1.0 - re_s * 0.9) + neutral * (re_s * 0.9)).astype(np.uint8)
                     work[..., 0] = np.where(red_pupil, np.clip(new_r, 0, 255), work[..., 0])
             if eb_s > 0.0 and np.any(in_eye):
-                bright = np.clip(work.astype(np.float32) * (1.0 + 0.24 * eb_s) + 8.0 * eb_s, 0.0, 255.0)
-                m3 = (eye_mask * 0.75)[..., None]
+                eye_lum = (
+                    0.299 * work[..., 0].astype(np.float32)
+                    + 0.587 * work[..., 1].astype(np.float32)
+                    + 0.114 * work[..., 2].astype(np.float32)
+                )
+                # Only brighten the sclera (whites of eyes), never lift dark pupil/iris pixels
+                sclera_w = np.clip((eye_lum - 85.0) / 55.0, 0.0, 1.0)
+                bright = np.clip(work.astype(np.float32) * (1.0 + 0.22 * eb_s) + 6.0 * eb_s, 0.0, 255.0)
+                m3 = (eye_mask * sclera_w * 0.75)[..., None]
                 res = np.rint(bright * m3 + work.astype(np.float32) * (1.0 - m3)).astype(np.uint8)
                 work = np.where(in_eye[..., None], res, work)
 

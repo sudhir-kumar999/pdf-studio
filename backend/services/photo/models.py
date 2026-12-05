@@ -98,9 +98,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         part="A",
         version="v0.2.1",
         filename="realesrgan-x2plus.onnx",
-        url="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
-        sha256="49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb",
-        size_mb=67,
+        url="https://huggingface.co/tamnvcc/RealESRGAN-onnx/resolve/main/onnx/RealESRGAN_x2plus.fp16.onnx",
+        sha256="0b1770bcb31b3a9021d4251b538da4eb47c84f42706504d44a76d17e8c267606",
+        size_mb=32,
         license_name="BSD-3-Clause",
         commercial_ok=True,
         license_note="Permissive open-source BSD-3-Clause license; commercial and personal use permitted.",
@@ -113,9 +113,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         part="A",
         version="v0.2.5",
         filename="realesrgan-x4plus.onnx",
-        url="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
-        sha256="4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
-        size_mb=67,
+        url="https://huggingface.co/Meeperomi/RealESRGAN_x4-onnx/resolve/main/RealESRGAN_x4.onnx",
+        sha256="4139cc1585d04851ccd41570b0f76e775c96e064ca292d5372b6031704dda0d3",
+        size_mb=66,
         license_name="BSD-3-Clause",
         commercial_ok=True,
         license_note="Permissive open-source BSD-3-Clause license; commercial and personal use permitted.",
@@ -156,9 +156,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         part="A",
         version="v1.0",
         filename="lama_fp32.onnx",
-        url="https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt",
-        sha256="344c77bbcb158f17dd143070d1e789f38a66c04202311ae3a258ef66667a9ea9",
-        size_mb=196,
+        url="https://huggingface.co/chaitanyamogal/lama_fp32.onnx/resolve/main/lama_fp32.onnx",
+        sha256="1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+        size_mb=198,
         license_name="Apache-2.0",
         commercial_ok=True,
         license_note="Apache 2.0 license (Samsung LaMa); commercial and personal use permitted.",
@@ -171,9 +171,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         part="B",
         version="v1.4",
         filename="GFPGANv1.4.onnx",
-        url="https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth",
-        sha256="e2cd4703ab14f4d01fd1383a8a8b266f9a5833dacee8e6a79d3bf21a1b6be5ad",
-        size_mb=348,
+        url="https://huggingface.co/Meeperomi/GFPGANv1.4-onnx/resolve/main/GFPGANv1.4.onnx",
+        sha256="cd7311b8d9e13cdb1e208b12363182da58c7bf45e26d1aa67bbeac4751aae92e",
+        size_mb=325,
         license_name="Apache-2.0",
         commercial_ok=True,
         license_note="Apache 2.0 license (TencentARC GFPGAN v1.4); unlocked in Part B.",
@@ -185,9 +185,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         part="B",
         version="v0.1.0",
         filename="codeformer.onnx",
-        url="https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/codeformer.pth",
-        sha256="1009e537e0c2a07d4cabce6355f53cb66767cd4b4297ec7a4a64ca4b8a5684b7",
-        size_mb=376,
+        url="https://huggingface.co/bluefoxcreation/Codeformer-ONNX/resolve/main/codeformer.onnx",
+        sha256="91e7e881c5001fea4a535e8f96eaeaa672d30c963a678a3e27f0429a6620f57a",
+        size_mb=359,
         license_name="S-Lab License 1.0 (Non-Commercial)",
         commercial_ok=False,
         license_note="NON-COMMERCIAL ONLY (S-Lab License 1.0): Personal, academic, or non-commercial evaluation use only.",
@@ -199,9 +199,9 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         part="C",
         version="v1.0",
         filename="ddcolor_modelscope.onnx",
-        url="https://huggingface.co/piddnad/ddcolor_paper_tiny/resolve/main/pytorch_model.bin",
-        sha256="8a1277bc90a1bfbb6d2d83933a9a6bc821931879ca93e26e4fcec12165d41fce",
-        size_mb=210,
+        url="https://huggingface.co/ipsilondev/ddcolor-onnx/resolve/main/ddcolor_paper_tiny.onnx",
+        sha256="324c626acebe624c3f10fcdf1ca85f3c1ba9e896f1457b2ad5072237e34b5c87",
+        size_mb=116,
         license_name="Apache-2.0",
         commercial_ok=True,
         license_note="Apache 2.0 license (piddnad/DDColor); unlocked in Part C.",
@@ -303,9 +303,23 @@ class ModelManager:
         candidate.relative_to(resolved_root)
         return candidate
 
+    @staticmethod
+    def _is_valid_onnx_file(path: Path) -> bool:
+        if not path.is_file() or path.stat().st_size <= 0:
+            return False
+        if path.suffix.lower() == ".onnx":
+            try:
+                with path.open("rb") as fh:
+                    if fh.read(4) == b"PK\x03\x04":
+                        # PyTorch .pth/.pt ZIP checkpoint saved with .onnx suffix
+                        return False
+            except OSError:
+                return False
+        return True
+
     def is_downloaded(self, model_id: str) -> bool:
         p = self.model_path(model_id)
-        return p.is_file() and p.stat().st_size > 0
+        return self._is_valid_onnx_file(p)
 
     def list_models(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -315,7 +329,7 @@ class ModelManager:
 
         for spec in MODEL_REGISTRY.values():
             p = self.models_dir / spec.filename
-            downloaded = p.is_file() and p.stat().st_size > 0
+            downloaded = self._is_valid_onnx_file(p)
             item = asdict(spec)
             item.update(
                 {
@@ -492,7 +506,14 @@ class ModelManager:
                 if p in avail
             ] or ["CPUExecutionProvider"]
 
-        sess = ort.InferenceSession(str(self.model_path(spec.id)), providers=providers)
+        try:
+            sess = ort.InferenceSession(str(self.model_path(spec.id)), providers=providers)
+        except Exception as exc:
+            raise PhotoStudioError(
+                f"Model '{spec.name}' failed to load as ONNX ({exc}). Please re-download it in Hardware & Models.",
+                code="MODEL_INVALID_FORMAT",
+                status_code=422,
+            ) from exc
         with self._lock:
             self._sessions[cache_key] = (sess, time.time())
         return sess
