@@ -1,5 +1,5 @@
 # Multi-stage Dockerfile for Hugging Face Spaces (port 7860) — Single Docker Space
-FROM node:20-slim AS frontend-build
+FROM node:26-slim AS frontend-build
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci
