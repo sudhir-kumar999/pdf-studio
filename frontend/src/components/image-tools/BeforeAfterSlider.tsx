@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Box, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material';
+import { Box, Chip, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material';
 import ZoomInIcon from '@mui/icons-material/ZoomIn';
 import ZoomOutIcon from '@mui/icons-material/ZoomOut';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
@@ -8,21 +8,53 @@ import CompareIcon from '@mui/icons-material/Compare';
 interface BeforeAfterSliderProps {
   beforeUrl: string;
   afterUrl: string | null;
+  fullResAfterUrl?: string | null;
   beforeLabel?: string;
   afterLabel?: string;
+  skyReplacedNote?: string | null;
+  onCompare100Change?: (active: boolean) => void;
 }
 
 export function BeforeAfterSlider({
   beforeUrl,
   afterUrl,
+  fullResAfterUrl,
   beforeLabel = 'Original',
   afterLabel = 'Preview',
+  skyReplacedNote,
+  onCompare100Change,
 }: BeforeAfterSliderProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [splitPct, setSplitPct] = useState(50);
   const [zoom, setZoom] = useState(1);
+  const [compare100, setCompare100] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const panningRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  const toggleCompare100 = () => {
+    if (compare100) {
+      setCompare100(false);
+      onCompare100Change?.(false);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const el = containerRef.current;
+    let targetZoom = 2;
+    if (el && naturalSize && naturalSize.w > 0 && naturalSize.h > 0) {
+      const cw = Math.max(1, el.clientWidth);
+      const ch = Math.max(1, el.clientHeight);
+      const fitScale = Math.min(cw / naturalSize.w, ch / naturalSize.h);
+      targetZoom = Math.max(1, Math.min(8, Number((1 / Math.max(0.05, fitScale)).toFixed(2))));
+    }
+    setCompare100(true);
+    onCompare100Change?.(true);
+    setZoom(targetZoom);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const effectiveAfterUrl = (compare100 || zoom > 1.01) && fullResAfterUrl ? fullResAfterUrl : afterUrl;
 
   const updateSplitFromClientX = (clientX: number) => {
     const el = containerRef.current;
@@ -55,7 +87,10 @@ export function BeforeAfterSlider({
           <IconButton
             size="small"
             aria-label="Zoom out comparison"
-            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+            onClick={() => {
+              setCompare100(false);
+              setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))));
+            }}
             sx={{ minWidth: 36, minHeight: 36 }}
           >
             <ZoomOutIcon fontSize="small" />
@@ -68,17 +103,31 @@ export function BeforeAfterSlider({
           <IconButton
             size="small"
             aria-label="Zoom in comparison"
-            onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+            onClick={() => {
+              setCompare100(false);
+              setZoom((z) => Math.min(8, Number((z + 0.25).toFixed(2))));
+            }}
             sx={{ minWidth: 36, minHeight: 36 }}
           >
             <ZoomInIcon fontSize="small" />
           </IconButton>
         </Tooltip>
+        <Chip
+          size="small"
+          label="Compare at 100%"
+          color={compare100 ? 'primary' : 'default'}
+          variant={compare100 ? 'filled' : 'outlined'}
+          clickable
+          data-testid="compare-100-toggle"
+          onClick={toggleCompare100}
+          sx={{ height: 26, fontSize: '0.7rem' }}
+        />
         <Tooltip title="Reset view">
           <IconButton
             size="small"
             aria-label="Reset comparison zoom and pan"
             onClick={() => {
+              setCompare100(false);
               setZoom(1);
               setPan({ x: 0, y: 0 });
               setSplitPct(50);
@@ -143,6 +192,12 @@ export function BeforeAfterSlider({
           src={beforeUrl}
           alt={beforeLabel}
           draggable={false}
+          onLoad={(e) => {
+            const imgEl = e.currentTarget;
+            if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+              setNaturalSize({ w: imgEl.naturalWidth, h: imgEl.naturalHeight });
+            }
+          }}
           sx={{
             position: 'absolute',
             inset: 0,
@@ -152,15 +207,16 @@ export function BeforeAfterSlider({
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: 'center center',
             transition: 'transform 150ms ease',
+            imageRendering: 'auto',
             pointerEvents: 'none',
           }}
         />
 
         {/* After Layer clipped smoothly */}
-        {afterUrl && (
+        {effectiveAfterUrl && (
           <Box
             component="img"
-            src={afterUrl}
+            src={effectiveAfterUrl}
             alt={afterLabel}
             draggable={false}
             sx={{
@@ -173,6 +229,7 @@ export function BeforeAfterSlider({
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
               transformOrigin: 'center center',
               transition: 'transform 150ms ease',
+              imageRendering: 'auto',
               pointerEvents: 'none',
             }}
           />
@@ -213,6 +270,28 @@ export function BeforeAfterSlider({
             }}
           >
             {afterLabel}
+          </Box>
+        )}
+        {skyReplacedNote && (
+          <Box
+            data-testid="sky-replaced-banner"
+            sx={{
+              position: 'absolute',
+              bottom: 8,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              px: 1.25,
+              py: 0.35,
+              borderRadius: 1,
+              bgcolor: 'rgba(180, 83, 9, 0.9)',
+              color: '#fff',
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              pointerEvents: 'none',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {skyReplacedNote}
           </Box>
         )}
 

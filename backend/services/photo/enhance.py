@@ -14,6 +14,67 @@ from services.photo.provider import ModelProvider
 
 DEFAULT_MAX_OUTPUT_SIDE = 8000
 
+SOURCE_QUALITY_PRESETS: dict[str, float] = {
+    "clean": 0.20,
+    "low_light": 0.62,
+    "very_noisy": 0.90,
+}
+
+
+def estimate_noise_level(rgb: np.ndarray) -> dict[str, float]:
+    """Estimate high-frequency noise energy in flat regions and low-light level."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    blur = cv2.GaussianBlur(gray, (5, 5), 1.0)
+    residual = gray - blur
+
+    # Flat regions: pixels with lowest local gradient magnitude (avoids edges/textures)
+    gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
+    grad = np.sqrt(gx * gx + gy * gy)
+    valid = (gray > 8.0) & (gray < 247.0)
+    if int(np.count_nonzero(valid)) < 64:
+        flat_mask = np.ones_like(gray, dtype=bool)
+    else:
+        thresh = float(np.percentile(grad[valid], 40.0))
+        flat_mask = valid & (grad <= max(thresh, 1.5))
+        if int(np.count_nonzero(flat_mask)) < 32:
+            flat_mask = valid
+
+    flat_res = residual[flat_mask]
+    # Robust MAD sigma + RMS noise energy in flat regions
+    mad_sigma = float(np.median(np.abs(flat_res)) / 0.6745) if flat_res.size else 0.0
+    lap = cv2.Laplacian(gray, cv2.CV_32F)
+    noise_energy = float(np.mean(np.abs(lap[flat_mask]))) if flat_res.size else 0.0
+    mean_lum = float(np.mean(gray))
+    low_light_score = float(np.clip((95.0 - mean_lum) / 65.0, 0.0, 1.0))
+    is_noisy = mad_sigma >= 4.5 or noise_energy >= 6.0 or (low_light_score >= 0.45 and mad_sigma >= 3.0)
+    return {
+        "noise_sigma": round(mad_sigma, 3),
+        "noise_energy": round(noise_energy, 3),
+        "mean_luminance": round(mean_lum, 2),
+        "low_light_score": round(low_light_score, 3),
+        "is_noisy": bool(is_noisy),
+    }
+
+
+def strong_denoise_rgb(rgb: np.ndarray, *, strength: float = 0.5) -> np.ndarray:
+    """Strong NLMeans (+ edge-preserving bilateral at high strength) before face restore or sharpen."""
+    dn = max(0.0, min(1.0, float(strength)))
+    if dn <= 1e-4:
+        return rgb.copy()
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    if dn <= 0.45:
+        h_lum = 2.5 + dn * 12.0
+        h_col = 3.0 + dn * 14.0
+    else:
+        h_lum = 4.0 + dn * 18.0
+        h_col = 6.0 + dn * 22.0
+    out_bgr = cv2.fastNlMeansDenoisingColored(bgr, None, h_lum, h_col, 7, 21)
+    if dn >= 0.65:
+        sigma_color = 14.0 + (dn - 0.65) * 35.0
+        out_bgr = cv2.bilateralFilter(out_bgr, 5, sigma_color, 5.0)
+    return cv2.cvtColor(out_bgr, cv2.COLOR_BGR2RGB)
+
 
 def _is_oom_error(exc: Exception) -> bool:
     if isinstance(exc, MemoryError):
@@ -207,14 +268,10 @@ def _apply_tone_and_color_rgb(
     """Classical OpenCV denoise, deblur, dehaze, low-light recovery, CLAHE tone, WB & vibrance."""
     work = rgb.copy()
 
-    # 1. NLMeans Denoise
+    # 1. Strong NLMeans Denoise
     dn = max(0.0, min(1.0, float(denoise)))
     if dn > 0.0:
-        h_lum = 2.0 + dn * 12.0
-        h_col = 2.0 + dn * 12.0
-        bgr = cv2.cvtColor(work, cv2.COLOR_RGB2BGR)
-        bgr = cv2.fastNlMeansDenoisingColored(bgr, None, h_lum, h_col, 7, 21)
-        work = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        work = strong_denoise_rgb(work, strength=dn)
 
     # 2. Low-light boost (gamma lift in shadows + gentle luminance boost)
     ll = max(0.0, min(1.0, float(low_light)))
@@ -369,6 +426,7 @@ def auto_enhance_chain(
     provider: ModelProvider,
     *,
     enable_denoise: bool = True,
+    source_quality: str = "auto",
     enable_face_restore: bool = True,
     enable_upscale: bool = False,
     enable_tone: bool = True,
@@ -380,17 +438,37 @@ def auto_enhance_chain(
     cancel_check: Callable[[], bool] | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> tuple[Image.Image, dict[str, Any]]:
-    """One-click Auto Enhance chain: denoise -> face restore -> upscale -> tone -> sharpen (each toggleable)."""
+    """One-click Auto Enhance chain: auto-noise/source-quality denoise -> face restore -> upscale -> tone -> sharpen."""
     work = img
     steps_applied: list[str] = []
     ai_used = False
+
+    sq_key = source_quality.strip().lower() if source_quality else "auto"
+    if sq_key not in ("auto", *SOURCE_QUALITY_PRESETS.keys()):
+        sq_key = "auto"
+
+    rgb_in = np.array(work.convert("RGB"), dtype=np.uint8)
+    noise_stats = estimate_noise_level(rgb_in)
+
+    if sq_key == "auto":
+        if noise_stats["noise_sigma"] >= 10.0 or (noise_stats["low_light_score"] >= 0.5 and noise_stats["noise_sigma"] >= 6.0):
+            denoise_strength = SOURCE_QUALITY_PRESETS["very_noisy"]
+        elif noise_stats["is_noisy"]:
+            denoise_strength = SOURCE_QUALITY_PRESETS["low_light"]
+        else:
+            denoise_strength = 0.30
+    else:
+        denoise_strength = SOURCE_QUALITY_PRESETS[sq_key]
+        # Even in clean mode, do not amplify; in low_light/very_noisy, auto-bump if noise is extreme
+        if sq_key == "low_light" and noise_stats["noise_sigma"] >= 12.0:
+            denoise_strength = max(denoise_strength, 0.80)
 
     if enable_denoise:
         if cancel_check and cancel_check():
             raise PhotoStudioError("Photo Studio job was cancelled.", code="JOB_CANCELLED", status_code=499)
         if progress_cb:
             progress_cb(15, "Denoising")
-        work, _ = enhance_photo(work, provider, denoise=0.35)
+        work, _ = enhance_photo(work, provider, denoise=denoise_strength)
         steps_applied.append("denoise")
 
     if enable_face_restore:
@@ -448,6 +526,10 @@ def auto_enhance_chain(
         progress_cb(100, "Auto Enhance complete")
     return work, {
         "steps_applied": steps_applied,
+        "source_quality": sq_key,
+        "denoise_strength_used": round(denoise_strength, 3) if enable_denoise else 0.0,
+        "noise_detected": noise_stats["is_noisy"],
+        "noise_stats": noise_stats,
         "ai_enhanced": ai_used and provider.is_ai_neural,
         "ai_note": AI_ENHANCED_NOTE if (ai_used and provider.is_ai_neural) else None,
     }

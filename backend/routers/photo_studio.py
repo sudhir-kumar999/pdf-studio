@@ -37,6 +37,7 @@ from services.photo.background import (
 )
 from services.photo.batch import MAX_BATCH_FILES, PhotoBatchManager
 from services.photo.creative import apply_creative_effects, create_collage_or_contact_sheet
+from services.photo.dslr import SKY_REPLACED_NOTE, apply_dslr_look_chain, replace_sky_ai
 from services.photo.enhance import auto_enhance_chain, enhance_photo, estimate_enhance_time_sec
 from services.photo.face import (
     auto_crop_headshot,
@@ -147,6 +148,7 @@ class PhotoRetouchParams(BaseModel):
 
 class PhotoAutoEnhanceParams(BaseModel):
     enable_denoise: bool = True
+    source_quality: Literal["auto", "clean", "low_light", "very_noisy"] = "auto"
     enable_face_restore: bool = True
     enable_upscale: bool = False
     enable_tone: bool = True
@@ -154,6 +156,52 @@ class PhotoAutoEnhanceParams(BaseModel):
     upscale_scale: Literal[2, 4] = 2
     restore_method: Literal["codeformer", "gfpgan_v1_4"] = "codeformer"
     fidelity: float = Field(default=0.7, ge=0.0, le=1.0)
+
+
+class PhotoDslrLookParams(BaseModel):
+    preset: Literal["natural", "portrait", "landscape"] = "natural"
+    background_mode: Literal["sharp", "portrait_blur", "off"] | None = None
+    focus_x: float | None = Field(default=None, ge=0.0, le=1.0)
+    focus_y: float | None = Field(default=None, ge=0.0, le=1.0)
+    strength: float = Field(default=1.0, ge=0.0, le=1.0)
+    enable_wb_exposure: bool | None = None
+    wb_strength: float | None = Field(default=None, ge=0.0, le=1.0)
+    exposure_strength: float | None = Field(default=None, ge=0.0, le=1.0)
+    enable_local_tone: bool | None = None
+    local_tone_strength: float | None = Field(default=None, ge=0.0, le=1.0)
+    enable_bokeh: bool | None = None
+    bokeh_radius: float | None = Field(default=None, ge=0.0, le=60.0)
+    bokeh_feather: float | None = Field(default=None, ge=0.0, le=30.0)
+    enable_clarity: bool | None = None
+    clarity_strength: float | None = Field(default=None, ge=0.0, le=1.0)
+    enable_denoise: bool | None = None
+    denoise_strength: float | None = Field(default=None, ge=0.0, le=1.0)
+    enable_sharpen: bool | None = None
+    sharpen_strength: float | None = Field(default=None, ge=0.0, le=1.0)
+    enable_upscale: bool | None = None
+    grain_match: float | None = Field(default=None, ge=0.0, le=1.0)
+    enable_grade_vignette: bool | None = None
+    grade_preset: Literal["natural", "warm", "cool", "studio"] | None = None
+    grade_opacity: float | None = Field(default=None, ge=0.0, le=1.0)
+    vignette_strength: float | None = Field(default=None, ge=0.0, le=1.0)
+    detail_enhance_enabled: bool = False
+    detail_preset: Literal["natural", "natural_plus", "crisp"] = "natural"
+    detail_strength: float | None = Field(default=None, ge=0.0, le=1.0)
+    show_texture_heatmap: bool = False
+    enable_dehaze: bool = False
+    dehaze_strength: float = Field(default=0.0, ge=0.0, le=1.0)
+    nature_vivid_enabled: bool = False
+    nature_vivid_strength: float = Field(default=0.40, ge=0.0, le=1.0)
+    protect_skin_tones: bool = True
+    tile_size: int = Field(default=256, ge=64, le=1024)
+    max_longest_side: int = Field(default=8000, ge=256, le=12000)
+
+
+class PhotoSkyReplaceParams(BaseModel):
+    sky_preset: Literal["clear_blue", "sunset", "dramatic_clouds", "custom"] = "clear_blue"
+    sky_image_b64: str | None = Field(default=None, max_length=12000000)
+    blend_strength: float = Field(default=0.92, ge=0.0, le=1.0)
+    confirmed: bool = False
 
 
 class PhotoPassportParams(BaseModel):
@@ -212,17 +260,22 @@ class PhotoStudioOpRequest(BaseModel):
         "face",
         "retouch",
         "auto_enhance",
+        "dslr_look",
+        "sky_replace",
         "passport",
         "privacy",
         "restore",
         "creative",
     ] = "enhance"
+    full_res: bool = False
     enhance: PhotoEnhanceParams = Field(default_factory=PhotoEnhanceParams)
     background: PhotoBackgroundParams = Field(default_factory=PhotoBackgroundParams)
     magic_eraser: PhotoMagicEraserParams | None = None
     face: PhotoFaceParams = Field(default_factory=PhotoFaceParams)
     retouch: PhotoRetouchParams = Field(default_factory=PhotoRetouchParams)
     auto_enhance: PhotoAutoEnhanceParams = Field(default_factory=PhotoAutoEnhanceParams)
+    dslr_look: PhotoDslrLookParams = Field(default_factory=PhotoDslrLookParams)
+    sky_replace: PhotoSkyReplaceParams = Field(default_factory=PhotoSkyReplaceParams)
     passport: PhotoPassportParams = Field(default_factory=PhotoPassportParams)
     privacy: PhotoPrivacyParams = Field(default_factory=PhotoPrivacyParams)
     restore: PhotoRestoreParams = Field(default_factory=PhotoRestoreParams)
@@ -309,6 +362,35 @@ def _sanitize_filename(raw_name: str | None, ext: str) -> str:
     return f"{base[:64]}.{safe_ext}"
 
 
+def _encode_zoom_safe(out_img: Any, out_fmt: str, *, quality: int = 95, marker_note: str | None = None) -> tuple[bytes, str, str]:
+    """Encode image at zoom-safe quality (>= 95 for JPEG/WebP or lossless PNG) and embed any required marker."""
+    import io
+    from PIL import Image, PngImagePlugin
+
+    fmt_clean = (out_fmt or "png").strip().lower()
+    if fmt_clean == "jpeg":
+        fmt_clean = "jpg"
+    eff_q = max(95, min(100, int(quality)))
+    if not marker_note:
+        return encode_image_bytes(out_img, fmt_clean, quality=eff_q, optimize=True)
+
+    buf = io.BytesIO()
+    if fmt_clean == "png":
+        pnginfo = PngImagePlugin.PngInfo()
+        pnginfo.add_text("Description", marker_note)
+        pnginfo.add_text("Comment", marker_note)
+        out_img.save(buf, format="PNG", optimize=True, pnginfo=pnginfo)
+        return buf.getvalue(), "png", "image/png"
+    if fmt_clean == "jpg":
+        work = out_img.convert("RGB") if out_img.mode != "RGB" else out_img
+        exif = Image.Exif()
+        exif[0x010E] = marker_note
+        work.save(buf, format="JPEG", quality=eff_q, optimize=True, subsampling=0, exif=exif.tobytes())
+        return buf.getvalue(), "jpg", "image/jpeg"
+    out_bytes, ext, mime = encode_image_bytes(out_img, fmt_clean, quality=eff_q, optimize=True)
+    return out_bytes, ext, mime
+
+
 def _persist_photo_result(
     request: Request,
     *,
@@ -322,6 +404,7 @@ def _persist_photo_result(
     sid = _get_session_id(request)
     meta_clean = dict(meta_extra)
     pre_bytes = meta_clean.pop("compressed_jpg_bytes", None)
+    marker_note = str(meta_clean.get("sky_replaced_note") or "") or None
     has_alpha = "A" in out_img.getbands()
     if isinstance(pre_bytes, (bytes, bytearray)) and not has_alpha:
         out_bytes = bytes(pre_bytes)
@@ -329,7 +412,7 @@ def _persist_photo_result(
         mime = "image/jpeg"
     else:
         out_fmt = "png" if has_alpha else (parent_rec.ext if parent_rec.ext in ("jpg", "jpeg", "png", "webp") else "png")
-        out_bytes, ext, mime = encode_image_bytes(out_img, out_fmt, quality=92, optimize=True)
+        out_bytes, ext, mime = _encode_zoom_safe(out_img, out_fmt, quality=95, marker_note=marker_note)
     base_display = str(parent_rec.extra.get("display_name") or "photo")
     rec = store.raw.save_image(
         out_bytes,
@@ -551,6 +634,7 @@ def _execute_photo_operation(
                 work_img,
                 provider,
                 enable_denoise=ae.enable_denoise,
+                source_quality=ae.source_quality,
                 enable_face_restore=ae.enable_face_restore,
                 enable_upscale=ae.enable_upscale,
                 enable_tone=ae.enable_tone,
@@ -563,6 +647,77 @@ def _execute_photo_operation(
                 progress_cb=progress_cb,
             )
             return out_img, rec, ae_meta
+
+        if payload.mode == "dslr_look":
+            dl = payload.dslr_look
+            max_side = min(
+                1440 if preview_only else min(dl.max_longest_side, request.app.state.settings.photo_max_output_dim_px),
+                request.app.state.settings.photo_max_output_dim_px,
+            )
+            out_img, dl_meta = apply_dslr_look_chain(
+                work_img,
+                provider,
+                preset=dl.preset,
+                background_mode=dl.background_mode,
+                focus_x=dl.focus_x,
+                focus_y=dl.focus_y,
+                strength=dl.strength,
+                enable_wb_exposure=dl.enable_wb_exposure,
+                wb_strength=dl.wb_strength,
+                exposure_strength=dl.exposure_strength,
+                enable_local_tone=dl.enable_local_tone,
+                local_tone_strength=dl.local_tone_strength,
+                enable_bokeh=dl.enable_bokeh,
+                bokeh_radius=dl.bokeh_radius,
+                bokeh_feather=dl.bokeh_feather,
+                enable_clarity=dl.enable_clarity,
+                clarity_strength=dl.clarity_strength,
+                enable_denoise=dl.enable_denoise,
+                denoise_strength=dl.denoise_strength,
+                enable_sharpen=dl.enable_sharpen,
+                sharpen_strength=dl.sharpen_strength,
+                enable_upscale=bool(dl.enable_upscale) if not preview_only else False,
+                grain_match=dl.grain_match,
+                enable_grade_vignette=dl.enable_grade_vignette,
+                grade_preset=dl.grade_preset,
+                grade_opacity=dl.grade_opacity,
+                vignette_strength=dl.vignette_strength,
+                detail_enhance_enabled=dl.detail_enhance_enabled,
+                detail_preset=dl.detail_preset,
+                detail_strength=dl.detail_strength,
+                show_texture_heatmap=bool(dl.show_texture_heatmap) if preview_only else False,
+                enable_dehaze=dl.enable_dehaze,
+                dehaze_strength=dl.dehaze_strength,
+                nature_vivid_enabled=dl.nature_vivid_enabled,
+                nature_vivid_strength=dl.nature_vivid_strength,
+                protect_skin_tones=dl.protect_skin_tones,
+                tile_size=dl.tile_size,
+                max_longest_side=max_side,
+                cancel_check=cancel_check,
+                progress_cb=progress_cb,
+            )
+            return out_img, rec, dl_meta
+
+        if payload.mode == "sky_replace":
+            sr = payload.sky_replace
+            if not preview_only and not sr.confirmed:
+                raise PhotoStudioError(
+                    "Please confirm AI Sky Replacement before applying.",
+                    code="CONFIRMATION_REQUIRED",
+                    status_code=400,
+                )
+            custom_sky = None
+            if sr.sky_preset == "custom" and sr.sky_image_b64:
+                b64_part = sr.sky_image_b64.split(",", 1)[1] if "," in sr.sky_image_b64 else sr.sky_image_b64
+                custom_sky = _open_image(base64.b64decode(b64_part))
+            out_img, sr_meta = replace_sky_ai(
+                work_img,
+                provider,
+                sky_preset=sr.sky_preset,
+                custom_sky_img=custom_sky,
+                blend_strength=sr.blend_strength,
+            )
+            return out_img, rec, sr_meta
 
         if payload.mode == "passport":
             pp = payload.passport
@@ -763,11 +918,21 @@ async def photo_studio_upload(
 async def photo_studio_estimate(request: Request, payload: PhotoStudioOpRequest) -> dict[str, Any]:
     rec = _get_store(request).get_image_record(payload.image_id)
     hw = detect_hardware()
+    est_scale = (
+        payload.enhance.upscale_scale
+        if payload.mode == "enhance"
+        else (2 if (payload.mode == "dslr_look" and payload.dslr_look.enable_upscale) else 1)
+    )
+    est_denoise = (
+        (payload.enhance.denoise > 0)
+        if payload.mode == "enhance"
+        else (bool(payload.dslr_look.enable_denoise) if payload.mode == "dslr_look" else True)
+    )
     est = estimate_enhance_time_sec(
         rec.width,
         rec.height,
-        upscale_scale=payload.enhance.upscale_scale if payload.mode == "enhance" else 1,
-        has_denoise=(payload.enhance.denoise > 0) if payload.mode == "enhance" else (payload.mode != "enhance"),
+        upscale_scale=est_scale,
+        has_denoise=est_denoise,
         device=hw["device"],
     )
     return {"estimated_seconds": est, "device": hw["device"], "device_label": hw["device_label"]}
@@ -775,9 +940,13 @@ async def photo_studio_estimate(request: Request, payload: PhotoStudioOpRequest)
 
 @router.post("/preview")
 async def photo_studio_preview(request: Request, payload: PhotoStudioOpRequest) -> dict[str, Any]:
-    out_img, _rec, meta = _execute_photo_operation(request, payload, preview_only=True)
+    out_img, _rec, meta = _execute_photo_operation(request, payload, preview_only=not payload.full_res)
     has_alpha = "A" in out_img.getbands()
-    prev_bytes, ext, mime = encode_image_bytes(out_img, "png" if has_alpha else "jpg", quality=85)
+    prev_bytes, ext, mime = encode_image_bytes(
+        out_img,
+        "png" if has_alpha else "jpg",
+        quality=95 if payload.full_res else 88,
+    )
     b64 = base64.b64encode(prev_bytes).decode("ascii")
     return {
         "preview_data_url": f"data:{mime};base64,{b64}",
@@ -881,7 +1050,7 @@ async def photo_studio_download(
     request: Request,
     image_id: str,
     format: Literal["auto", "png", "jpg", "webp"] = Query(default="auto"),
-    quality: int = Query(default=92, ge=1, le=100),
+    quality: int = Query(default=95, ge=1, le=100),
     inline: bool = Query(default=False),
     name: str | None = Query(default=None),
     exp: int | None = Query(default=None),
@@ -903,8 +1072,9 @@ async def photo_studio_download(
     elif format == "auto":
         out_bytes, out_ext, out_mime = img_bytes, rec.ext, rec.mime_type
     else:
+        marker_note = str(rec.extra.get("sky_replaced_note") or "") or None
         with _open_image(img_bytes) as img:
-            out_bytes, out_ext, out_mime = encode_image_bytes(img, target_fmt, quality=quality, optimize=True)
+            out_bytes, out_ext, out_mime = _encode_zoom_safe(img, target_fmt, quality=quality, marker_note=marker_note)
 
     fname = _sanitize_filename(name or str(rec.extra.get("display_name") or "photo"), out_ext)
     disp = "inline" if inline else "attachment"

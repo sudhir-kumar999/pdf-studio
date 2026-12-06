@@ -647,8 +647,11 @@ export interface PhotoStudioRetouchState {
   shadow_fill: number;
 }
 
+export type AutoEnhanceSourceQuality = 'auto' | 'clean' | 'low_light' | 'very_noisy';
+
 export interface PhotoStudioAutoEnhanceState {
   enable_denoise: boolean;
+  source_quality: AutoEnhanceSourceQuality;
   enable_face_restore: boolean;
   enable_upscale: boolean;
   enable_tone: boolean;
@@ -656,6 +659,55 @@ export interface PhotoStudioAutoEnhanceState {
   upscale_scale: 2 | 4;
   restore_method: 'codeformer' | 'gfpgan_v1_4';
   fidelity: number;
+}
+
+export type DslrPreset = 'natural' | 'portrait' | 'landscape';
+export type DslrGradePreset = 'natural' | 'warm' | 'cool' | 'studio';
+export type DslrBackgroundMode = 'sharp' | 'portrait_blur' | 'off';
+export type DslrDetailPreset = 'natural' | 'natural_plus' | 'crisp';
+export type SkyReplacePreset = 'clear_blue' | 'sunset' | 'dramatic_clouds' | 'custom';
+
+export interface PhotoStudioSkyReplaceState {
+  sky_preset: SkyReplacePreset;
+  sky_image_b64: string | null;
+  blend_strength: number;
+  confirmed: boolean;
+}
+
+export interface PhotoStudioDslrLookState {
+  preset: DslrPreset;
+  strength: number;
+  enable_wb_exposure: boolean;
+  wb_strength: number;
+  exposure_strength: number;
+  enable_local_tone: boolean;
+  local_tone_strength: number;
+  background_mode: DslrBackgroundMode;
+  bokeh_radius: number;
+  bokeh_feather: number;
+  focus_x: number;
+  focus_y: number;
+  enable_clarity: boolean;
+  clarity_strength: number;
+  enable_denoise: boolean;
+  denoise_strength: number;
+  enable_sharpen: boolean;
+  sharpen_strength: number;
+  enable_upscale: boolean;
+  grain_match: number;
+  enable_grade_vignette: boolean;
+  grade_preset: DslrGradePreset;
+  grade_opacity: number;
+  vignette_strength: number;
+  detail_enhance_enabled: boolean;
+  detail_preset: DslrDetailPreset;
+  detail_strength: number;
+  show_texture_heatmap: boolean;
+  enable_dehaze: boolean;
+  dehaze_strength: number;
+  nature_vivid_enabled: boolean;
+  nature_vivid_strength: number;
+  protect_skin_tones: boolean;
 }
 
 export interface PhotoStudioPassportState {

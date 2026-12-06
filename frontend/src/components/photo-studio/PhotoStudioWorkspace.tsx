@@ -81,6 +81,7 @@ import {
 } from '../../api/client';
 import { useEditorStore } from '../../store/useEditorStore';
 import type {
+  DslrPreset,
   ImageToolsItem,
   PhotoBatchJobStatus,
   PhotoDistractionSuggestion,
@@ -89,6 +90,7 @@ import type {
   PhotoStudioAutoEnhanceState,
   PhotoStudioBackgroundState,
   PhotoStudioCreativeState,
+  PhotoStudioDslrLookState,
   PhotoStudioEnhanceState,
   PhotoStudioFaceState,
   PhotoStudioInfoResponse,
@@ -98,6 +100,7 @@ import type {
   PhotoStudioRestoreState,
   PhotoStudioResultItem,
   PhotoStudioRetouchState,
+  PhotoStudioSkyReplaceState,
   PhotoStudioTabId,
 } from '../../types';
 import { AppModeTabs } from '../AppModeTabs';
@@ -108,7 +111,9 @@ import { BatchTabPanel } from './BatchTabPanel';
 import { CreativeTabPanel } from './CreativeTabPanel';
 import {
   DEFAULT_AUTO_ENHANCE_STATE,
+  DEFAULT_DSLR_LOOK_STATE,
   DEFAULT_ENHANCE_STATE,
+  DEFAULT_SKY_REPLACE_STATE,
   EnhanceTabPanel,
 } from './EnhanceTabPanel';
 import { DEFAULT_FACE_STATE, FaceTabPanel, type FaceCompareItem } from './FaceTabPanel';
@@ -221,6 +226,15 @@ export function PhotoStudioWorkspace() {
   const [enhanceState, setEnhanceState] = useState<PhotoStudioEnhanceState>(DEFAULT_ENHANCE_STATE);
   const [autoEnhanceEnabled, setAutoEnhanceEnabled] = useState(false);
   const [autoEnhanceState, setAutoEnhanceState] = useState<PhotoStudioAutoEnhanceState>(DEFAULT_AUTO_ENHANCE_STATE);
+  const [dslrEnabled, setDslrEnabled] = useState(false);
+  const [dslrState, setDslrState] = useState<PhotoStudioDslrLookState>(DEFAULT_DSLR_LOOK_STATE);
+  const [dslrEffectivePreset, setDslrEffectivePreset] = useState<DslrPreset | null>(null);
+  const [dslrExportNote, setDslrExportNote] = useState<string | null>(null);
+  const [skyNotice, setSkyNotice] = useState<string | null>(null);
+  const [skyReplacedNote, setSkyReplacedNote] = useState<string | null>(null);
+  const [skyReplaceActive, setSkyReplaceActive] = useState(false);
+  const [skyReplaceState, setSkyReplaceState] = useState<PhotoStudioSkyReplaceState>(DEFAULT_SKY_REPLACE_STATE);
+  const [compareFullRes, setCompareFullRes] = useState(false);
   const [backgroundState, setBackgroundState] = useState<PhotoStudioBackgroundState>(DEFAULT_BACKGROUND_STATE);
   const [bgToolMode, setBgToolMode] = useState<'background' | 'magic_eraser'>('background');
   const [brushMode, setBrushMode] = useState<'add' | 'erase' | 'none'>('none');
@@ -348,6 +362,31 @@ export function PhotoStudioWorkspace() {
           },
         };
       }
+      if (activeTab === 'enhance' && skyReplaceActive) {
+        return {
+          image_id: sourceImageId,
+          mode: 'sky_replace',
+          full_res: forApply ? true : compareFullRes,
+          sky_replace: skyReplaceState,
+        };
+      }
+      if (
+        activeTab === 'enhance' &&
+        (dslrEnabled || dslrState.detail_enhance_enabled || dslrState.nature_vivid_enabled || dslrState.enable_dehaze)
+      ) {
+        return {
+          image_id: sourceImageId,
+          mode: 'dslr_look',
+          full_res: forApply ? true : compareFullRes,
+          dslr_look: {
+            ...dslrState,
+            strength: dslrEnabled ? dslrState.strength : 0,
+            show_texture_heatmap: forApply ? false : dslrState.show_texture_heatmap,
+            tile_size: enhanceState.tile_size,
+            max_longest_side: enhanceState.max_longest_side,
+          },
+        };
+      }
       if (activeTab === 'enhance' && autoEnhanceEnabled) {
         return {
           image_id: sourceImageId,
@@ -386,6 +425,11 @@ export function PhotoStudioWorkspace() {
       activeTab,
       autoEnhanceEnabled,
       autoEnhanceState,
+      dslrEnabled,
+      dslrState,
+      skyReplaceActive,
+      skyReplaceState,
+      compareFullRes,
       backgroundState,
       bgToolMode,
       creativeState,
@@ -401,8 +445,23 @@ export function PhotoStudioWorkspace() {
   );
 
   const hasNonDefaultEnhance = useMemo(
-    () => autoEnhanceEnabled || JSON.stringify(enhanceState) !== JSON.stringify(DEFAULT_ENHANCE_STATE),
-    [autoEnhanceEnabled, enhanceState],
+    () =>
+      skyReplaceActive ||
+      dslrEnabled ||
+      dslrState.detail_enhance_enabled ||
+      dslrState.nature_vivid_enabled ||
+      dslrState.enable_dehaze ||
+      autoEnhanceEnabled ||
+      JSON.stringify(enhanceState) !== JSON.stringify(DEFAULT_ENHANCE_STATE),
+    [
+      skyReplaceActive,
+      dslrEnabled,
+      dslrState.detail_enhance_enabled,
+      dslrState.nature_vivid_enabled,
+      dslrState.enable_dehaze,
+      autoEnhanceEnabled,
+      enhanceState,
+    ],
   );
   const hasNonDefaultBackground = useMemo(
     () => JSON.stringify(backgroundState) !== JSON.stringify(DEFAULT_BACKGROUND_STATE) || strokeCount > 0,
@@ -415,6 +474,23 @@ export function PhotoStudioWorkspace() {
       setVersionIndex((idx) => idx + 1);
       setEnhanceState(DEFAULT_ENHANCE_STATE);
       setAutoEnhanceEnabled(false);
+      setDslrEnabled(false);
+      setDslrState((prev) => ({
+        ...prev,
+        detail_enhance_enabled: false,
+        show_texture_heatmap: false,
+        enable_dehaze: false,
+        dehaze_strength: 0,
+        nature_vivid_enabled: false,
+      }));
+      setDslrEffectivePreset(null);
+      setSkyReplaceActive(false);
+      setSkyReplaceState(DEFAULT_SKY_REPLACE_STATE);
+      setSkyNotice(typeof resItem.meta?.sky_notice === 'string' ? resItem.meta.sky_notice : null);
+      if (typeof resItem.meta?.sky_replaced_note === 'string') {
+        setSkyReplacedNote(resItem.meta.sky_replaced_note);
+      }
+      setDslrExportNote(typeof resItem.meta?.export_note === 'string' ? resItem.meta.export_note : null);
       setBackgroundState(DEFAULT_BACKGROUND_STATE);
       setFaceTouched(false);
       setRetouchTouched(false);
@@ -467,6 +543,19 @@ export function PhotoStudioWorkspace() {
         const prev = await previewPhotoStudioOp(payload, controller.signal);
         setPreviewDataUrl(prev.preview_data_url);
         setPreviewAiNote(prev.ai_note ?? null);
+        const effP = prev.meta?.effective_preset;
+        setDslrEffectivePreset(effP === 'natural' || effP === 'portrait' || effP === 'landscape' ? effP : null);
+        setSkyNotice(typeof prev.meta?.sky_notice === 'string' ? prev.meta.sky_notice : null);
+        setSkyReplacedNote(
+          typeof prev.meta?.sky_replaced_note === 'string'
+            ? prev.meta.sky_replaced_note
+            : typeof currentVersion.meta?.sky_replaced_note === 'string'
+              ? String(currentVersion.meta.sky_replaced_note)
+              : null,
+        );
+        if (typeof prev.meta?.export_note === 'string') {
+          setDslrExportNote(prev.meta.export_note);
+        }
         if (Array.isArray(prev.meta?.face_compares)) {
           setFaceCompares(prev.meta.face_compares as FaceCompareItem[]);
         }
@@ -779,13 +868,46 @@ export function PhotoStudioWorkspace() {
             value={enhanceState}
             onChange={setEnhanceState}
             autoEnhanceEnabled={autoEnhanceEnabled}
-            onToggleAutoEnhance={setAutoEnhanceEnabled}
+            onToggleAutoEnhance={(enabled) => {
+              setAutoEnhanceEnabled(enabled);
+              if (enabled) setDslrEnabled(false);
+            }}
             autoEnhanceState={autoEnhanceState}
             onChangeAutoEnhanceState={setAutoEnhanceState}
+            dslrEnabled={dslrEnabled}
+            onToggleDslr={(enabled) => {
+              setDslrEnabled(enabled);
+              setDslrEffectivePreset(null);
+              if (enabled) setAutoEnhanceEnabled(false);
+            }}
+            dslrState={dslrState}
+            onChangeDslrState={(next) => {
+              setDslrState(next);
+              setDslrEffectivePreset(null);
+            }}
+            dslrEffectivePreset={dslrEffectivePreset}
+            skyNotice={skyNotice}
+            skyReplaceActive={skyReplaceActive}
+            onToggleSkyReplace={(active) => {
+              setSkyReplaceActive(active);
+              if (active) {
+                setDslrEnabled(false);
+                setAutoEnhanceEnabled(false);
+              }
+            }}
+            skyReplaceState={skyReplaceState}
+            onChangeSkyReplaceState={setSkyReplaceState}
             estimate={estimate}
             onReset={() => {
               setEnhanceState(DEFAULT_ENHANCE_STATE);
               setAutoEnhanceEnabled(false);
+              setDslrEnabled(false);
+              setDslrState(DEFAULT_DSLR_LOOK_STATE);
+              setDslrEffectivePreset(null);
+              setSkyReplaceActive(false);
+              setSkyReplaceState(DEFAULT_SKY_REPLACE_STATE);
+              setSkyNotice(null);
+              setDslrExportNote(null);
             }}
           />
         )}
@@ -1098,6 +1220,11 @@ export function PhotoStudioWorkspace() {
             >
               Discard
             </Button>
+            {dslrExportNote && (
+              <Alert severity="info" sx={{ py: 0.25, fontSize: '0.75rem' }} data-testid="photo-export-upscale-note">
+                {dslrExportNote}
+              </Alert>
+            )}
             <Button
               variant="contained"
               startIcon={<CheckIcon />}
@@ -1378,6 +1505,11 @@ export function PhotoStudioWorkspace() {
               Enhance, upscale 2×/4×, remove/blur backgrounds, and erase objects cleanly with open-source local models.
               No photos leave your computer.
             </Typography>
+            {dslrExportNote && (
+              <Alert severity="info" sx={{ py: 0.25, fontSize: '0.75rem' }} data-testid="photo-export-upscale-note">
+                {dslrExportNote}
+              </Alert>
+            )}
             <Button
               variant="contained"
               size="large"
@@ -1413,6 +1545,21 @@ export function PhotoStudioWorkspace() {
           <Box sx={{ flex: 1, minWidth: 0, p: { xs: 1, sm: 2 }, display: 'flex', flexDirection: 'column', gap: 1.25, overflow: 'hidden' }}>
             {/* Quick-action chips */}
             <Stack direction="row" spacing={0.75} sx={{ overflowX: 'auto', pb: 0.5 }} alignItems="center">
+              <Chip
+                label="Make it DSLR"
+                size="small"
+                color="primary"
+                variant={dslrEnabled ? 'filled' : 'outlined'}
+                clickable
+                data-testid="chip-make-it-dslr"
+                onClick={() => {
+                  setActiveTab('enhance');
+                  setAutoEnhanceEnabled(false);
+                  setDslrEnabled(true);
+                  setDslrEffectivePreset(null);
+                }}
+                sx={{ minHeight: 32 }}
+              />
               <Chip
                 label="Auto Enhance"
                 size="small"
@@ -1567,9 +1714,9 @@ export function PhotoStudioWorkspace() {
             )}
 
             {/* AI Details Transparency Notice */}
-            {(previewAiNote || currentVersion.ai_note) && (
+            {(dslrExportNote || previewAiNote || currentVersion.ai_note) && (
               <Alert severity="info" sx={{ py: 0.25 }} data-testid="photo-ai-note-alert">
-                {previewAiNote || currentVersion.ai_note}
+                {dslrExportNote || previewAiNote || currentVersion.ai_note}
               </Alert>
             )}
 
@@ -1594,8 +1741,20 @@ export function PhotoStudioWorkspace() {
                       ? getPhotoStudioDownloadUrl(currentVersion.image_id, { inline: true })
                       : null)
                   }
+                  fullResAfterUrl={
+                    previewDataUrl
+                      ? previewDataUrl
+                      : currentVersion.image_id !== originalVersion?.image_id
+                        ? getPhotoStudioDownloadUrl(currentVersion.image_id, { inline: true })
+                        : null
+                  }
                   beforeLabel={`Original (${originalVersion?.width}×${originalVersion?.height})`}
                   afterLabel={previewDataUrl ? 'Live Preview' : `Applied (${currentVersion.width}×${currentVersion.height})`}
+                  skyReplacedNote={
+                    skyReplacedNote ||
+                    (typeof currentVersion.meta?.sky_replaced_note === 'string' ? currentVersion.meta.sky_replaced_note : null)
+                  }
+                  onCompare100Change={setCompareFullRes}
                 />
               )}
             </Box>
@@ -1690,6 +1849,11 @@ export function PhotoStudioWorkspace() {
                   onChange={(_, v) => setExportQuality(v as number)}
                 />
               </Box>
+            )}
+            {dslrExportNote && (
+              <Alert severity="info" sx={{ py: 0.25, fontSize: '0.75rem' }} data-testid="photo-export-upscale-note">
+                {dslrExportNote}
+              </Alert>
             )}
             <Button
               variant="contained"
