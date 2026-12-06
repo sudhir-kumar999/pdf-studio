@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Box, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material';
+import { Box, Chip, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material';
 import ZoomInIcon from '@mui/icons-material/ZoomIn';
 import ZoomOutIcon from '@mui/icons-material/ZoomOut';
 import FitScreenOutlinedIcon from '@mui/icons-material/FitScreenOutlined';
@@ -24,6 +24,7 @@ import { resolvePreviewFontFamily, useAvailableFonts } from '../../utils/fonts';
 
 interface ImageCanvasProps {
   imageId: string;
+  originalImageId?: string | null;
   imageWidth: number;
   imageHeight: number;
   ocrBoxes: ImageOcrBox[];
@@ -50,6 +51,7 @@ function getTouchDistance(touches: TouchList): number {
 
 export function ImageCanvas({
   imageId,
+  originalImageId,
   imageWidth,
   imageHeight,
   ocrBoxes,
@@ -78,6 +80,7 @@ export function ImageCanvas({
   const [imgObj, setImgObj] = useState<HTMLImageElement | null>(null);
   const [zoom, setZoom] = useState(1);
   const [stagePos, setStagePos] = useState({ x: 0, y: 0 });
+  const [showingOriginal, setShowingOriginal] = useState(false);
   const { fonts } = useAvailableFonts();
 
   // Compute responsive viewport size
@@ -97,10 +100,11 @@ export function ImageCanvas({
   }, []);
 
   // Load image blob securely via session cookies
+  const displayImageId = showingOriginal && originalImageId ? originalImageId : imageId;
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
-    fetchImageBlobUrl(imageId)
+    fetchImageBlobUrl(displayImageId)
       .then((url) => {
         if (!active) {
           URL.revokeObjectURL(url);
@@ -120,7 +124,7 @@ export function ImageCanvas({
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [imageId]);
+  }, [displayImageId]);
 
   const baseScale = Math.min(
     (stageSize.width - 28) / Math.max(1, imageWidth),
@@ -141,6 +145,7 @@ export function ImageCanvas({
   useEffect(() => {
     setZoom(1);
     setStagePos({ x: 0, y: 0 });
+    setShowingOriginal(false);
   }, [imageId]);
 
   // Attach Transformer to selected Konva layer
@@ -229,6 +234,31 @@ export function ImageCanvas({
             <FitScreenOutlinedIcon fontSize="small" />
           </IconButton>
         </Tooltip>
+        <Chip
+          size="small"
+          label="100%"
+          clickable
+          variant="outlined"
+          data-testid="img-zoom-100-btn"
+          onClick={() => {
+            const target = Math.max(0.25, Math.min(4, Number((1 / Math.max(0.05, safeBaseScale)).toFixed(2))));
+            setZoom(target);
+            setStagePos({ x: 0, y: 0 });
+          }}
+          sx={{ height: 26, fontSize: '0.7rem' }}
+        />
+        {originalImageId && originalImageId !== imageId && (
+          <Chip
+            size="small"
+            label={showingOriginal ? 'Showing Original' : 'Compare Original'}
+            clickable
+            color={showingOriginal ? 'primary' : 'default'}
+            variant={showingOriginal ? 'filled' : 'outlined'}
+            data-testid="image-compare-original-toggle"
+            onClick={() => setShowingOriginal((v) => !v)}
+            sx={{ height: 26, fontSize: '0.7rem' }}
+          />
+        )}
       </Paper>
 
       <KonvaStage

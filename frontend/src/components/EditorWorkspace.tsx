@@ -556,8 +556,25 @@ export function EditorWorkspace({ onUploadPrimary }: EditorWorkspaceProps) {
           pageScrollSignal={pageScrollSignal}
           onSelectTextBlock={(blk) => {
             setSelectedTextBlock(blk);
-            if (isMobile) setMobileSheetOpen(true);
+            if (isMobile && !useEditorStore.getState().inPlaceEditActive) setMobileSheetOpen(true);
           }}
+          onInPlaceCommit={async (blk, newText) => {
+            await handleEditOperation(
+              'edit_text_block',
+              {
+                page: blk.page,
+                box: blk.bbox,
+                new_text: newText,
+                font: blk.font || 'noto-sans',
+                size: blk.size || 12,
+                color: blk.color || '#111827',
+                align: blk.align || 'left',
+              },
+              'Edited text in place',
+            );
+            setSelectedTextBlock(null);
+          }}
+          onCancelInPlace={() => setSelectedTextBlock(null)}
         />
 
         {/* Right options panel (or bottom sheet on mobile) */}

@@ -425,9 +425,9 @@ def _inpaint_text_box(
     y1: int,
     bg_rgb: tuple[int, int, int],
 ) -> Image.Image:
-    """Erase old text glyphs inside a bounding box cleanly via OpenCV TELEA inpainting."""
+    """Erase ONLY old text glyph strokes via local glyph-mask TELEA inpainting, keeping background pixels sharp."""
     w, h = rgb_img.size
-    pad = max(3, int(round(min(max(1, x1 - x0), max(1, y1 - y0)) * 0.14)))
+    pad = max(4, int(round(min(max(1, x1 - x0), max(1, y1 - y0)) * 0.16)))
     ix0 = max(0, x0 - pad)
     iy0 = max(0, y0 - pad)
     ix1 = min(w, x1 + pad)
@@ -435,28 +435,70 @@ def _inpaint_text_box(
 
     if HAS_OPENCV and cv2 is not None and np is not None:
         rgb_arr = np.asarray(rgb_img.convert("RGB")).copy()
-        patch = rgb_arr[iy0:iy1, ix0:ix1].astype(np.int16)
-        bg_vec = np.array(bg_rgb, dtype=np.int16)
-        dist = np.linalg.norm(patch - bg_vec, axis=2)
+        patch = rgb_arr[iy0:iy1, ix0:ix1]
+        ph, pw = patch.shape[:2]
+        if ph < 3 or pw < 3:
+            return Image.fromarray(rgb_arr)
 
-        mask_full = np.zeros((h, w), dtype=np.uint8)
-        # Mark interior of detected bbox plus any nearby foreground pixels so zero remnants survive
-        core_mask = np.zeros_like(dist, dtype=np.uint8)
         cy0 = max(0, y0 - iy0)
         cx0 = max(0, x0 - ix0)
-        cy1 = max(cy0 + 1, y1 - iy0)
-        cx1 = max(cx0 + 1, x1 - ix0)
-        core_mask[cy0:cy1, cx0:cx1] = 255
-        core_mask[dist > 20.0] = 255
+        cy1 = min(ph, max(cy0 + 1, y1 - iy0))
+        cx1 = min(pw, max(cx0 + 1, x1 - ix0))
 
-        kernel = np.ones((5, 5), dtype=np.uint8)
-        dilated = cv2.dilate(core_mask, kernel, iterations=1)
-        mask_full[iy0:iy1, ix0:ix1] = dilated
+        interior_mask = np.zeros((ph, pw), dtype=bool)
+        interior_mask[cy0:cy1, cx0:cx1] = True
+        border_mask = ~interior_mask
 
-        bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
-        inpainted = cv2.inpaint(bgr, mask_full, 4, cv2.INPAINT_TELEA)
-        out_rgb = cv2.cvtColor(inpainted, cv2.COLOR_BGR2RGB)
-        return Image.fromarray(out_rgb)
+        patch_f = patch.astype(np.float32)
+        if np.any(border_mask):
+            local_bg = np.median(patch_f[border_mask], axis=0)
+            border_dist = np.linalg.norm(patch_f[border_mask] - local_bg, axis=1)
+            border_p95 = float(np.percentile(border_dist, 95))
+        else:
+            local_bg = np.array(bg_rgb, dtype=np.float32)
+            border_p95 = 4.0
+
+        dist = np.linalg.norm(patch_f - local_bg, axis=2)
+        dist_thresh = max(24.0, border_p95 + 12.0)
+
+        # Adaptive luminance stroke detection (handles gradients/textured backgrounds without blurring them)
+        patch_gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
+        blk_sz = max(7, min(25, ((max(3, (cy1 - cy0) // 2)) | 1)))
+        bg_lum = float(0.299 * local_bg[0] + 0.587 * local_bg[1] + 0.114 * local_bg[2])
+        int_gray = patch_gray[cy0:cy1, cx0:cx1]
+        dark_text = float(np.percentile(int_gray, 15)) < bg_lum - 12.0
+        light_text = float(np.percentile(int_gray, 85)) > bg_lum + 12.0
+
+        adapt_fg = np.zeros((ph, pw), dtype=bool)
+        if dark_text:
+            th_dark = cv2.adaptiveThreshold(
+                patch_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, blk_sz, 10
+            )
+            adapt_fg |= th_dark > 0
+        if light_text:
+            th_light = cv2.adaptiveThreshold(
+                patch_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, blk_sz, -10
+            )
+            adapt_fg |= th_light > 0
+
+        glyph_bool = interior_mask & ((dist > dist_thresh) | (adapt_fg & (dist > max(20.0, border_p95 + 8.0))))
+        if int(np.count_nonzero(glyph_bool)) < max(4, int(0.01 * (cy1 - cy0) * (cx1 - cx0))):
+            glyph_bool = interior_mask & (dist > max(16.0, border_p95 * 0.8 + 8.0))
+
+        glyph_mask = (glyph_bool.astype(np.uint8) * 255)
+        kernel = np.ones((3, 3), dtype=np.uint8)
+        glyph_mask = cv2.dilate(glyph_mask, kernel, iterations=1)
+
+        if int(np.count_nonzero(glyph_mask)) > 0:
+            patch_bgr = cv2.cvtColor(patch, cv2.COLOR_RGB2BGR)
+            inpainted_bgr = cv2.inpaint(patch_bgr, glyph_mask, 3, cv2.INPAINT_TELEA)
+            inpainted_rgb = cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)
+            # Only overwrite glyph pixels; keep 100% of non-glyph background pixels untouched and sharp
+            keep = glyph_mask > 0
+            patch_out = patch.copy()
+            patch_out[keep] = inpainted_rgb[keep]
+            rgb_arr[iy0:iy1, ix0:ix1] = patch_out
+        return Image.fromarray(rgb_arr)
 
     out = rgb_img.copy()
     draw = ImageDraw.Draw(out)

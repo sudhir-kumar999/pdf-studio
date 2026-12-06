@@ -47,6 +47,7 @@ from services.pdf_ops import (
     delete_image_by_xref,
     delete_link,
     delete_pages,
+    detect_sensitive_pii,
     duplicate_page,
     edit_text_block,
     encrypt_pdf,
@@ -150,6 +151,9 @@ class EditRequest(BaseModel):
     annot_type: str | None = Field(default=None, max_length=40)
     content: str | None = Field(default=None, max_length=10000)
     fill_color: str | None = Field(default=None, max_length=32)
+    items: list[dict[str, Any]] | None = None
+    auto_pii: bool = False
+    pii_categories: list[str] | None = None
     opacity: float | None = Field(default=None, ge=0.0, le=1.0)
     points: list[list[float]] | None = None
     strokes: list[list[list[float]]] | None = None
@@ -768,6 +772,9 @@ async def edit_pdf(op: str, payload: EditRequest, request: Request) -> Any:
             page=payload.page,
             box=payload.box.model_dump() if payload.box else None,
             pages=payload.pages,
+            items=payload.items,
+            auto_pii=payload.auto_pii,
+            pii_categories=payload.pii_categories,
             fill_color=payload.fill_color or "#000000",
         )
         info = inspect_pdf_safe(result_bytes)
@@ -1153,6 +1160,19 @@ async def get_pdf_text_blocks(
     store = _get_store(request)
     pdf_bytes = store.read_bytes(file_id)
     return {"blocks": get_text_blocks(pdf_bytes, page=page, include_ocr_fallback=ocr_fallback)}
+
+
+@router.get("/files/{file_id}/detect_pii")
+async def get_pdf_detected_pii(
+    file_id: str,
+    request: Request,
+    page: int | None = Query(default=None),
+) -> Any:
+    """Auto-detect sensitive PII patterns (Aadhaar, PAN, email, phone, card) for permanent redaction."""
+    store = _get_store(request)
+    pdf_bytes = store.read_bytes(file_id)
+    pages = [page] if page is not None else None
+    return {"items": detect_sensitive_pii(pdf_bytes, pages=pages)}
 
 
 @router.get("/files/{file_id}/extract_text")

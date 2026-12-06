@@ -3107,6 +3107,75 @@ def decrypt_pdf(pdf_bytes: bytes, password: str) -> bytes:
         return doc.tobytes(garbage=3, deflate=True, encryption=fitz.PDF_ENCRYPT_NONE)
 
 
+_PII_PATTERNS: dict[str, re.Pattern[str]] = {
+    "aadhaar": re.compile(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b"),
+    "pan": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
+    "email": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    "phone": re.compile(r"(?:\+?\d{1,3}[\s-]?)?\b[6-9]\d{9}\b"),
+    "card": re.compile(r"\b(?:\d{4}[\s-]?){3}\d{4}\b"),
+}
+
+
+def _mask_pii_preview(val: str) -> str:
+    s = val.strip()
+    if "@" in s:
+        user, dom = s.split("@", 1)
+        return f"{user[:1]}***@{dom}"
+    if len(s) <= 4:
+        return "*" * len(s)
+    return f"{'*' * max(2, len(s) - 4)}{s[-4:]}"
+
+
+def detect_sensitive_pii(
+    pdf_bytes: bytes,
+    *,
+    categories: list[str] | None = None,
+    pages: list[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Auto-detect Aadhaar, PAN, Email, Phone, and Card numbers with normalized bounding boxes."""
+    cats = [c.strip().lower() for c in (categories or list(_PII_PATTERNS.keys())) if c.strip().lower() in _PII_PATTERNS]
+    if not cats:
+        cats = list(_PII_PATTERNS.keys())
+
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[int, int, int, int, int]] = set()
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        targets = _validate_page_numbers(pages, doc.page_count) if pages else list(range(1, doc.page_count + 1))
+        for pno in targets:
+            page_obj = doc[pno - 1]
+            pw = max(1.0, float(page_obj.rect.width))
+            ph = max(1.0, float(page_obj.rect.height))
+            text = page_obj.get_text("text") or ""
+            for cat in cats:
+                pat = _PII_PATTERNS[cat]
+                for m in pat.finditer(text):
+                    raw_val = m.group(0).strip()
+                    if not raw_val:
+                        continue
+                    rects = page_obj.search_for(raw_val)
+                    for r in rects:
+                        key = (pno, int(round(r.x0)), int(round(r.y0)), int(round(r.x1)), int(round(r.y1)))
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        items.append(
+                            {
+                                "id": f"pii-{pno}-{len(items) + 1}",
+                                "page": pno,
+                                "category": cat,
+                                "value": raw_val,
+                                "masked_value": _mask_pii_preview(raw_val),
+                                "bbox": {
+                                    "x": round(float(r.x0) / pw, 6),
+                                    "y": round(float(r.y0) / ph, 6),
+                                    "width": round(max(1.0, float(r.width)) / pw, 6),
+                                    "height": round(max(1.0, float(r.height)) / ph, 6),
+                                },
+                            }
+                        )
+    return items
+
+
 def redact_pdf(
     pdf_bytes: bytes,
     *,
@@ -3114,11 +3183,17 @@ def redact_pdf(
     page: int | None = None,
     box: dict[str, float] | None = None,
     pages: list[int] | None = None,
+    items: list[dict[str, Any]] | None = None,
+    auto_pii: bool = False,
+    pii_categories: list[str] | None = None,
     fill_color: str = "#000000",
 ) -> tuple[bytes, int]:
-    """Permanently redact matching text or a rectangular region."""
+    """Permanently redact matching text, a rectangular region, selected boxes, or auto-detected PII."""
     fill_rgb = _hex_to_rgb(fill_color)
     count = 0
+    if auto_pii and not items:
+        items = [{"page": it["page"], "box": it["bbox"]} for it in detect_sensitive_pii(pdf_bytes, categories=pii_categories, pages=pages)]
+
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         if search_text and search_text.strip():
             targets = _validate_page_numbers(pages, doc.page_count) if pages else list(range(1, doc.page_count + 1))
@@ -3132,6 +3207,23 @@ def redact_pdf(
                     page_obj.apply_redactions()
             if count == 0:
                 raise PdfOperationError(f"No matches found to redact for '{search_text}'.", code="NO_MATCHES")
+        elif items:
+            by_page: dict[int, list[dict[str, float]]] = {}
+            for entry in items:
+                pno = int(entry.get("page", 0))
+                b = entry.get("box")
+                if pno >= 1 and isinstance(b, dict):
+                    by_page.setdefault(pno, []).append(b)
+            for pno, boxes in by_page.items():
+                _validate_page_numbers([pno], doc.page_count)
+                page_obj = doc[pno - 1]
+                for b in boxes:
+                    rect = _normalized_box_to_rect(page_obj, b)
+                    page_obj.add_redact_annot(rect, fill=fill_rgb)
+                    count += 1
+                page_obj.apply_redactions()
+            if count == 0:
+                raise PdfOperationError("No sensitive items selected to redact.", code="NO_MATCHES")
         elif page is not None and box is not None:
             _validate_page_numbers([page], doc.page_count)
             page_obj = doc[page - 1]
@@ -3140,7 +3232,7 @@ def redact_pdf(
             page_obj.apply_redactions()
             count = 1
         else:
-            raise PdfOperationError("Provide either 'search_text' or ('page' and 'box') for redaction.")
+            raise PdfOperationError("Provide 'search_text', ('page' and 'box'), 'items', or 'auto_pii=True' for redaction.")
 
         return _save_doc_bytes(doc), count
 

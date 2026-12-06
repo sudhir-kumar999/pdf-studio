@@ -55,6 +55,7 @@ interface EditorState {
   cropMode: boolean;
   cropBox: CropBox;
   clickToEditActive: boolean;
+  inPlaceEditActive: boolean;
   selectedTextBlock: TextBlockItem | null;
   selectedBlockTargetBox: NormalizedRect | null;
   selectedBlockPreview: TextOverlayPreviewDraft | null;
@@ -96,6 +97,7 @@ interface EditorState {
   setCropMode: (enabled: boolean) => void;
   setCropBox: (box: CropBox) => void;
   setClickToEditActive: (enabled: boolean) => void;
+  setInPlaceEditActive: (enabled: boolean) => void;
   setSelectedTextBlock: (block: TextBlockItem | null) => void;
   setSelectedBlockTargetBox: (box: NormalizedRect | null) => void;
   setSelectedBlockPreview: (preview: TextOverlayPreviewDraft | null) => void;
@@ -150,6 +152,7 @@ export const useEditorStore = create<EditorState>((set) => ({
   cropMode: false,
   cropBox: { x: 0.08, y: 0.08, width: 0.84, height: 0.84 },
   clickToEditActive: false,
+  inPlaceEditActive: false,
   selectedTextBlock: null,
   selectedBlockTargetBox: null,
   selectedBlockPreview: null,
@@ -293,6 +296,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       activeTab,
       cropMode: activeTab === 'pages' ? state.cropMode : false,
       clickToEditActive: activeTab === 'text' ? state.clickToEditActive : false,
+      inPlaceEditActive: activeTab === 'text' ? state.inPlaceEditActive : false,
       textboxPlacementMode: activeTab === 'text' ? state.textboxPlacementMode : false,
       ...(activeTab === 'text' ? {} : { selectedBlockTargetBox: null, selectedBlockPreview: null }),
       imageDraft: activeTab === 'images' ? state.imageDraft : null,
@@ -348,7 +352,17 @@ export const useEditorStore = create<EditorState>((set) => ({
   setMobileThumbnailsOpen: (mobileThumbnailsOpen) => set({ mobileThumbnailsOpen }),
   setCropMode: (cropMode) => set({ cropMode }),
   setCropBox: (cropBox) => set({ cropBox }),
-      setClickToEditActive: (clickToEditActive) => set({ clickToEditActive }),
+      setClickToEditActive: (clickToEditActive) =>
+        set((state) => ({
+          clickToEditActive,
+          inPlaceEditActive: clickToEditActive ? false : state.inPlaceEditActive,
+        })),
+      setInPlaceEditActive: (inPlaceEditActive) =>
+        set((state) => ({
+          inPlaceEditActive,
+          clickToEditActive: inPlaceEditActive ? false : state.clickToEditActive,
+          selectedTextBlock: inPlaceEditActive ? state.selectedTextBlock : null,
+        })),
       setSelectedTextBlock: (selectedTextBlock) =>
         set({
           selectedTextBlock,

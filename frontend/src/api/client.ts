@@ -293,6 +293,19 @@ export async function fetchTextBlocks(
   return body.blocks;
 }
 
+export async function detectPdfPii(
+  fileId: string,
+  page?: number,
+): Promise<import('../types').PdfPiiItem[]> {
+  const qs = page ? `?page=${page}` : '';
+  const response = await apiFetch(`${API_BASE}/files/${encodeURIComponent(fileId)}/detect_pii${qs}`);
+  if (!response.ok) {
+    throw parseJsonError(await response.text(), response.status);
+  }
+  const body = (await response.json()) as { items: import('../types').PdfPiiItem[] };
+  return body.items;
+}
+
 export async function extractText(
   fileId: string,
   format: TextExtractFormat,

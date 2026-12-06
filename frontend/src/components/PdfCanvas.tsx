@@ -95,6 +95,7 @@ interface PageCanvasProps {
   cropMode: boolean;
   cropBox: CropBox;
   clickToEditActive: boolean;
+  inPlaceEditActive: boolean;
   pageTextBlocks: TextBlockItem[];
   selectedTextBlock: TextBlockItem | null;
   selectedBlockTargetBox: NormalizedRect | null;
@@ -109,6 +110,8 @@ interface PageCanvasProps {
   onAddInkStroke: (stroke: Array<[number, number]>) => void;
   onCropBoxChange: (box: CropBox) => void;
   onSelectTextBlock: (block: TextBlockItem) => void;
+  onInPlaceCommit?: (block: TextBlockItem, newText: string) => Promise<void>;
+  onCancelInPlace?: () => void;
   onSelectedBlockTargetBoxChange: (box: NormalizedRect) => void;
   onTextboxBoxChange: (box: NormalizedRect) => void;
   onImageDraftChange: (draft: ImagePlacementDraft) => void;
@@ -129,6 +132,7 @@ const PageCanvas = memo(function PageCanvas({
   cropMode,
   cropBox,
   clickToEditActive,
+  inPlaceEditActive,
   pageTextBlocks,
   selectedTextBlock,
   selectedBlockTargetBox,
@@ -143,6 +147,8 @@ const PageCanvas = memo(function PageCanvas({
   onAddInkStroke,
   onCropBoxChange,
   onSelectTextBlock,
+  onInPlaceCommit,
+  onCancelInPlace,
   onSelectedBlockTargetBoxChange,
   onTextboxBoxChange,
   onImageDraftChange,
@@ -153,6 +159,14 @@ const PageCanvas = memo(function PageCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [inView, setInView] = useState(pageNumber <= 2);
   const [sharpLoaded, setSharpLoaded] = useState(false);
+  const [inPlaceDraft, setInPlaceDraft] = useState('');
+  const [inPlaceBusy, setInPlaceBusy] = useState(false);
+
+  useEffect(() => {
+    if (inPlaceEditActive && selectedTextBlock && selectedTextBlock.page === pageNumber) {
+      setInPlaceDraft(selectedTextBlock.text);
+    }
+  }, [inPlaceEditActive, selectedTextBlock, pageNumber]);
   const [activeStroke, setActiveStroke] = useState<Array<[number, number]> | null>(null);
 
   const totalRotation = (pageMeta.rotation + viewRotation) % 360;
@@ -363,8 +377,8 @@ const PageCanvas = memo(function PageCanvas({
         </Box>
       )}
 
-      {/* Click-to-edit text block overlays */}
-      {clickToEditActive && pageTextBlocks.length > 0 && (
+      {/* Click-to-edit & Direct In-Place text block overlays */}
+      {(clickToEditActive || inPlaceEditActive) && pageTextBlocks.length > 0 && (
         <Box
           aria-label={`Clickable text blocks on page ${pageNumber}`}
           sx={{ position: 'absolute', inset: 0, zIndex: 3 }}
@@ -402,6 +416,105 @@ const PageCanvas = memo(function PageCanvas({
           })}
         </Box>
       )}
+
+      {/* Direct In-Place Inline Textarea Overlay */}
+      {inPlaceEditActive &&
+        selectedTextBlock &&
+        selectedTextBlock.page === pageNumber && (
+          <Box
+            data-testid="in-place-inline-editor"
+            onClick={(e) => e.stopPropagation()}
+            sx={{
+              position: 'absolute',
+              left: `${selectedTextBlock.bbox.x * 100}%`,
+              top: `${selectedTextBlock.bbox.y * 100}%`,
+              minWidth: `${Math.max(12, selectedTextBlock.bbox.width * 100)}%`,
+              minHeight: `${Math.max(3.5, selectedTextBlock.bbox.height * 100)}%`,
+              zIndex: 6,
+            }}
+          >
+            <Box
+              component="textarea"
+              autoFocus
+              disabled={inPlaceBusy}
+              value={inPlaceDraft}
+              data-testid="in-place-textarea"
+              onChange={(e) => setInPlaceDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && onInPlaceCommit) {
+                  e.preventDefault();
+                  setInPlaceBusy(true);
+                  void onInPlaceCommit(selectedTextBlock, inPlaceDraft).finally(() => setInPlaceBusy(false));
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  onCancelInPlace?.();
+                }
+              }}
+              sx={{
+                width: '100%',
+                minHeight: '100%',
+                p: 0.5,
+                m: 0,
+                resize: 'both',
+                border: '2px solid #2563eb',
+                borderRadius: 0.75,
+                bgcolor: 'rgba(255, 255, 255, 0.96)',
+                color: selectedTextBlock.color || '#111827',
+                fontSize: `${Math.max(10, (selectedTextBlock.size || 12) * effectiveScale)}px`,
+                lineHeight: 1.25,
+                fontFamily: 'inherit',
+                outline: 'none',
+                boxShadow: '0 4px 16px rgba(15, 23, 42, 0.2)',
+              }}
+            />
+            <Box sx={{ display: 'flex', gap: 0.5, mt: 0.5 }}>
+              <Box
+                component="button"
+                type="button"
+                disabled={inPlaceBusy}
+                data-testid="in-place-save-btn"
+                onClick={() => {
+                  if (!onInPlaceCommit) return;
+                  setInPlaceBusy(true);
+                  void onInPlaceCommit(selectedTextBlock, inPlaceDraft).finally(() => setInPlaceBusy(false));
+                }}
+                sx={{
+                  px: 1,
+                  py: 0.35,
+                  borderRadius: 1,
+                  border: 'none',
+                  bgcolor: '#2563eb',
+                  color: '#fff',
+                  fontSize: '0.72rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Save (Ctrl+Enter)
+              </Box>
+              <Box
+                component="button"
+                type="button"
+                disabled={inPlaceBusy}
+                data-testid="in-place-cancel-btn"
+                onClick={() => onCancelInPlace?.()}
+                sx={{
+                  px: 1,
+                  py: 0.35,
+                  borderRadius: 1,
+                  border: '1px solid #cbd5e1',
+                  bgcolor: '#fff',
+                  color: '#334155',
+                  fontSize: '0.72rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel (Esc)
+              </Box>
+            </Box>
+          </Box>
+        )}
 
       {/* Draggable & resizable selected Click-to-Edit block overlay */}
       {clickToEditActive &&
@@ -693,6 +806,8 @@ interface PdfCanvasProps {
   textBlocks: TextBlockItem[];
   pageScrollSignal: { page: number; seq: number } | null;
   onSelectTextBlock: (block: TextBlockItem) => void;
+  onInPlaceCommit?: (block: TextBlockItem, newText: string) => Promise<void>;
+  onCancelInPlace?: () => void;
 }
 
 export function PdfCanvas({
@@ -703,6 +818,8 @@ export function PdfCanvas({
   textBlocks,
   pageScrollSignal,
   onSelectTextBlock,
+  onInPlaceCommit,
+  onCancelInPlace,
 }: PdfCanvasProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -719,6 +836,7 @@ export function PdfCanvas({
   const cropBox = useEditorStore((s) => s.cropBox);
   const activeTab = useEditorStore((s) => s.activeTab);
   const clickToEditActive = useEditorStore((s) => s.clickToEditActive);
+  const inPlaceEditActive = useEditorStore((s) => s.inPlaceEditActive);
   const selectedTextBlock = useEditorStore((s) => s.selectedTextBlock);
   const selectedBlockTargetBox = useEditorStore((s) => s.selectedBlockTargetBox);
   const selectedBlockPreview = useEditorStore((s) => s.selectedBlockPreview);
@@ -979,6 +1097,7 @@ export function PdfCanvas({
                 cropMode={cropMode}
                 cropBox={cropBox}
                 clickToEditActive={clickToEditActive}
+                inPlaceEditActive={inPlaceEditActive}
                 pageTextBlocks={textBlocks.filter((b) => b.page === meta.page_number)}
                 selectedTextBlock={selectedTextBlock}
                 selectedBlockTargetBox={selectedBlockTargetBox}
@@ -993,6 +1112,8 @@ export function PdfCanvas({
                 onAddInkStroke={addInkStroke}
                 onCropBoxChange={setCropBox}
                 onSelectTextBlock={onSelectTextBlock}
+                onInPlaceCommit={onInPlaceCommit}
+                onCancelInPlace={onCancelInPlace}
                 onSelectedBlockTargetBoxChange={setSelectedBlockTargetBox}
                 onTextboxBoxChange={setTextboxBox}
                 onImageDraftChange={setImageDraft}

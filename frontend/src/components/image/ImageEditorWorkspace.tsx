@@ -91,6 +91,46 @@ export function ImageEditorWorkspace() {
   });
 
   const currentImage = historyIndex >= 0 ? history[historyIndex] : undefined;
+  const originalImage = history.length > 0 ? history[0] : undefined;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (isInput) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          setHistoryIndex((idx) => (idx < history.length - 1 ? idx + 1 : idx));
+        } else {
+          setHistoryIndex((idx) => (idx > 0 ? idx - 1 : idx));
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        setHistoryIndex((idx) => (idx < history.length - 1 ? idx + 1 : idx));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selectedLayerId) {
+        e.preventDefault();
+        const srcLayer = layers.find((l) => l.id === selectedLayerId);
+        if (srcLayer) {
+          const dupId = `${srcLayer.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          setLayers((prev) => [
+            ...prev,
+            { ...srcLayer, id: dupId, x: Math.min(0.85, srcLayer.x + 0.03), y: Math.min(0.85, srcLayer.y + 0.03) },
+          ]);
+          setSelectedLayerId(dupId);
+        }
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedLayerId) {
+        e.preventDefault();
+        setLayers((prev) => prev.filter((l) => l.id !== selectedLayerId));
+        setSelectedLayerId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [history.length, layers, selectedLayerId]);
 
   useEffect(() => {
     if (pendingStudioImage) {
@@ -451,6 +491,7 @@ export function ImageEditorWorkspace() {
         <Box sx={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
           <ImageCanvas
             imageId={currentImage.image_id}
+            originalImageId={originalImage?.image_id ?? null}
             imageWidth={currentImage.width}
             imageHeight={currentImage.height}
             ocrBoxes={ocrBoxes}

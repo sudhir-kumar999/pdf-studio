@@ -33,6 +33,7 @@ from services.pdf_ops import (
     delete_annotation,
     delete_image_by_xref,
     delete_link,
+    detect_sensitive_pii,
     delete_pages,
     duplicate_page,
     edit_text_block,
@@ -914,3 +915,27 @@ def test_edit_text_block_preserves_glyphless_ocr_lines_below() -> None:
     # Second OCR line must remain intact (not shifted/redacted out)
     after_plain = extract_text_by_format(edited, "plain", page=1).upper()
     assert "SECOND" in after_plain
+
+
+def test_detect_sensitive_pii_and_true_redaction() -> None:
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 100), "Aadhaar: 1234 5678 9012", fontsize=12)
+        page.insert_text((72, 130), "PAN: ABCDE1234F", fontsize=12)
+        page.insert_text((72, 160), "Email: alice.smith@example.com", fontsize=12)
+        page.insert_text((72, 190), "Phone: 9876543210", fontsize=12)
+        page.insert_text((72, 220), "Public Note: Keep this line", fontsize=12)
+        pdf_bytes = doc.tobytes()
+
+    items = detect_sensitive_pii(pdf_bytes)
+    cats = {it["category"] for it in items}
+    assert {"aadhaar", "pan", "email", "phone"}.issubset(cats)
+
+    redacted_bytes, count = redact_pdf(pdf_bytes, auto_pii=True)
+    assert count >= 4
+    plain = extract_text_by_format(redacted_bytes, "plain")
+    assert "1234 5678 9012" not in plain
+    assert "ABCDE1234F" not in plain
+    assert "alice.smith@example.com" not in plain
+    assert "9876543210" not in plain
+    assert "Keep this line" in plain

@@ -360,3 +360,35 @@ def test_image_layers_raster_edits_rembg_and_to_pdf(tmp_path: Path, monkeypatch)
         r_bg_ok = client.post("/api/image/edit/remove_bg", json={"image_id": cur_id})
         assert r_bg_ok.status_code == 200
         assert r_bg_ok.json()["has_alpha"] is True
+
+
+def test_text_replacement_preserves_textured_background_without_blur() -> None:
+    import numpy as np
+
+    # Build a crisp striped textured background (simulates photo/pattern behind text)
+    arr = np.full((160, 320, 3), 210, dtype=np.uint8)
+    arr[::4, :, :] = 175
+    arr[:, ::6, :] = 185
+    im = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(im)
+    draw.text((40, 60), "HELLO", fill=(20, 20, 20))
+
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    res = erase_and_render_text_boxes(
+        buf.getvalue(),
+        [
+            {
+                "bbox": {"x": 40 / 320, "y": 55 / 160, "width": 120 / 320, "height": 30 / 160},
+                "new_text": "",
+            }
+        ],
+    )
+    with Image.open(io.BytesIO(res["bytes"])) as out_im:
+        out_arr = np.asarray(out_im.convert("RGB"), dtype=np.int16)
+
+    # Non-glyph textured background inside the right half of the bbox (x=115..155) must remain sharp & untouched
+    patch_in = arr[58:82, 115:155].astype(np.int16)
+    patch_out = out_arr[58:82, 115:155]
+    max_bg_diff = int(np.max(np.abs(patch_out - patch_in)))
+    assert max_bg_diff == 0

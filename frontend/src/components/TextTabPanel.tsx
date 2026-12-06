@@ -93,6 +93,7 @@ export function TextTabPanel({
   const [tablesBusy, setTablesBusy] = useState(false);
 
   const clickToEditActive = useEditorStore((s) => s.clickToEditActive);
+  const inPlaceEditActive = useEditorStore((s) => s.inPlaceEditActive);
   const selectedTextBlock = useEditorStore((s) => s.selectedTextBlock);
   const selectedBlockTargetBox = useEditorStore((s) => s.selectedBlockTargetBox);
   const textboxPlacementMode = useEditorStore((s) => s.textboxPlacementMode);
@@ -100,6 +101,7 @@ export function TextTabPanel({
   const busyMessage = useEditorStore((s) => s.busyMessage);
 
   const setClickToEditActive = useEditorStore((s) => s.setClickToEditActive);
+  const setInPlaceEditActive = useEditorStore((s) => s.setInPlaceEditActive);
   const setSelectedTextBlock = useEditorStore((s) => s.setSelectedTextBlock);
   const setSelectedBlockTargetBox = useEditorStore((s) => s.setSelectedBlockTargetBox);
   const setSelectedBlockPreview = useEditorStore((s) => s.setSelectedBlockPreview);
@@ -311,6 +313,39 @@ export function TextTabPanel({
           </Stack>
         </AccordionDetails>
       </Accordion>
+
+      {/* Direct In-Place Text Editing (Separate Inline Mode) */}
+      <Paper
+        variant="outlined"
+        sx={{
+          p: 1.25,
+          borderRadius: 1.5,
+          borderColor: inPlaceEditActive ? 'primary.main' : 'divider',
+        }}
+      >
+        <Stack spacing={0.75}>
+          <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+            <Typography variant="subtitle2" fontWeight={700} sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+              <TextFieldsIcon fontSize="small" color="primary" />
+              Direct In-Place Edit
+            </Typography>
+            <Chip size="small" label="Inline" color={inPlaceEditActive ? 'primary' : 'default'} variant="outlined" />
+          </Stack>
+          <Typography variant="caption" color="text.secondary">
+            Click any text on the PDF page to type directly in place with auto-matched font, size &amp; color.
+          </Typography>
+          <Button
+            size="small"
+            variant={inPlaceEditActive ? 'contained' : 'outlined'}
+            color="primary"
+            startIcon={<TextFieldsIcon />}
+            data-testid="toggle-in-place-edit-btn"
+            onClick={() => setInPlaceEditActive(!inPlaceEditActive)}
+          >
+            {inPlaceEditActive ? 'In-Place Edit Active (Click Any Page Text)' : 'Enable Direct In-Place Edit'}
+          </Button>
+        </Stack>
+      </Paper>
 
       {/* 2. Click-to-Edit Existing Block */}
       <Accordion defaultExpanded disableGutters variant="outlined">

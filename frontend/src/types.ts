@@ -806,6 +806,15 @@ export interface PhotoBatchChainPreset {
   resize_max_side: number | null;
 }
 
+export interface PdfPiiItem {
+  id: string;
+  page: number;
+  category: 'aadhaar' | 'pan' | 'email' | 'phone' | 'card' | string;
+  value: string;
+  masked_value: string;
+  bbox: NormalizedRect;
+}
+
 
 
 
