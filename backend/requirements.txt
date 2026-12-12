@@ -9,7 +9,7 @@ httpx==0.29.0
 pytest==9.0.3
 reportlab==4.5.1
 openpyxl==3.1.5
-google-genai==3.7.0
+google-genai==3.8.0
 numpy==2.5.5
 opencv-python-headless==5.1.0.95
 onnxruntime==1.32.0
